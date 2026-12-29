@@ -1,0 +1,42 @@
+name: Source checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy imageio-ffmpeg==0.8.2
+      - run: bash tests/check.sh
+  mac-build:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+      - run: EDKEST_NO_OPEN=1 zsh Install.command
+      - run: |
+          app="desktop/dist/EdKest Narrator-darwin-arm64/EdKest Narrator.app"
+          test -f "$app/Contents/Resources/render.py"
+          test -f "$app/Contents/Resources/narrator.py"
+          codesign --verify --deep "$app"
+          "$HOME/Library/Application Support/EdKest Narrator/Runtime/bin/python" tests/test_render.py

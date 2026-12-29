@@ -1,0 +1,8 @@
+{
+  "name": "edkest-studio",
+  "productName": "EdKest Narrator",
+  "private": true,
+  "version": "0.2.0-alpha.1",
+  "main": "main.cjs",
+  "license": "MIT"
+}

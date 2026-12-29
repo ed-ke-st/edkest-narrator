@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src blob:; img-src 'self' data:; connect-src 'none'">
+<title>EdKest Narrator</title><link href="style.css" rel="stylesheet"></head>
+<body>
+<header><div class="brand"><svg viewBox="0 0 42 36" width="36" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"><path d="M3 16v5m6-11v16m6-22v27m6-20v14m6-19v24m6-16v9m6-7v4"/></svg>EdKest <span>Narrator</span></div>
+<span id="saved">Local project</span><button id="openHistory" class="light"><i data-icon="clock"></i>Takes</button><button id="folder" title="Show output in Finder" aria-label="Show output in Finder"><i data-icon="folder"></i></button></header>
+<main>
+<aside>
+<div class="sidehead"><label for="project">Project</label><button id="new" title="New project" aria-label="New project"><i data-icon="plus"></i></button></div>
+<select id="project" aria-label="Project"></select>
+<div id="languages"><button data-lang="en">English</button><button data-lang="ru">Русский</button></div>
+<div class="sidehead"><label>Chapters</label><button id="add" title="Add chapter" aria-label="Add chapter"><i data-icon="plus"></i></button></div>
+<nav id="chapters"></nav>
+<button id="import" class="light"><i data-icon="file"></i>Import text</button>
+<input hidden id="textFile" type="file" accept=".txt,.md,text/plain" multiple>
+</aside>
+<section class="editor">
+<div class="row"><label for="title">Project title</label><button class="small" id="remove">Remove chapter</button></div>
+<input id="title" placeholder="Untitled project" maxlength="100">
+<div class="rule"></div>
+<textarea id="script" aria-label="Narration script" placeholder="Write or paste your script here. Separate paragraphs with a blank line."></textarea>
+<div class="row info"><span id="stats"></span><span id="selected">Select text to preview</span></div>
+</section>
+<section class="panel">
+<div class="row"><label for="voice">Voice sample</label><button id="edit" class="small">Transcript</button></div>
+<select id="voice"></select>
+<p id="first" hidden>Record 10–15 seconds in a quiet room, or import a clip you have permission to use.</p>
+<div class="wavebox" id="wavebox"><button class="play" id="play" aria-label="Play voice sample"><i data-icon="play"></i></button><canvas id="wave" width="480" height="140"></canvas><span id="length">—</span></div>
+<div class="pair"><button class="light" id="record"><span class="dot"></span>Record</button><button class="light" id="upload"><i data-icon="up"></i>Import</button></div>
+<input hidden type="file" id="voiceFile" accept="audio/*,.wav,.m4a,.mp3">
+<div class="rule"></div>
+<div class="row"><label>Delivery</label><button id="reset" class="small">Reset</button></div>
+<div class="row"><span>Pace</span><output id="paceValue"></output></div><input id="pace" aria-label="Pace" type="range" min=".75" max="1.25" step=".05">
+<div class="row"><span>Paragraph pause</span><output id="pauseValue"></output></div><input id="pause" aria-label="Paragraph pause" type="range" min="0" max="2" step=".05">
+<div class="row"><span>Take</span><div class="counter"><button id="minus" aria-label="Previous take">−</button><b id="take"></b><button id="plus" aria-label="Next take">+</button></div></div>
+<div class="grow"></div>
+<button id="preview" class="light"><i data-icon="play"></i><span>Preview passage</span></button>
+<div class="pair generate"><button id="generate" class="primary"><i data-icon="wave"></i>Generate chapter</button><button class="primary" id="scope" title="Choose generation range" aria-label="Choose generation range">⌄</button></div>
+<div id="ranges" hidden><button data-scope="chapter">Current chapter</button><button data-scope="book">Entire project</button></div>
+</section>
+</main>
+<footer><div id="status"><div class="mark"><i data-icon="wave"></i></div><div><strong id="statusText">Ready to read</strong><small id="detail">Qwen3-TTS · Local generation</small></div></div>
+<audio id="player" controls hidden></audio><progress hidden id="progress"></progress>
+<button id="stop" class="light" hidden>Stop</button><button id="show" hidden>Show in Finder</button><button class="light" id="export" hidden>Export</button>
+</footer>
+<dialog id="sample">
+<form id="sampleForm"><div class="row"><h2 id="modalTitle">Record a sample</h2><button class="close" type="button" aria-label="Close">×</button></div>
+<p id="guide">Read the words below naturally. Aim for 10–15 seconds in a quiet room.</p>
+<label for="sampleName">Name</label><input id="sampleName" required maxlength="54" placeholder="Evening reading">
+<label for="transcript">Exact words spoken</label><textarea id="transcript" required placeholder="Type the words in the sample, including any improvisations."></textarea>
+<canvas id="meter" width="920" height="76" hidden></canvas>
+<audio controls id="audition" hidden></audio>
+<div id="warning" role="alert"></div>
+<div class="row"><button id="capture" type="button" class="light"><span class="dot"></span>Start recording</button><button id="saveVoice" class="primary">Save sample</button></div>
+</form></dialog>
+<dialog id="history"><div class="row"><h2>Recorded takes</h2><button class="close" aria-label="Close">×</button></div><div id="list"></div></dialog>
+<dialog id="formats"><div class="row"><h2>Export audio</h2><button class="close" aria-label="Close">×</button></div><p>Choose the format to save a copy.</p><div class="pair"><button data-format="wav" class="light">WAV · 24 kHz</button><button data-format="mp3" class="primary">MP3 · 128 kbps</button></div></dialog>
+<div id="alert" role="alert" hidden></div>
+<script src="studio.js"></script>
+</body></html>

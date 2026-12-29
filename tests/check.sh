@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for file in desktop/app/*.cjs desktop/app/*.js desktop/build.mjs; do node --check "$file"; done
+node tests/test_audio.cjs
+node tests/test_projects.cjs
+python engine/cli.py --help > /dev/null
+python tests/test_render.py
+python tests/test_cli.py
