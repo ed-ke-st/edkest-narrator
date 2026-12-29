@@ -72,6 +72,8 @@ Older project folders are left untouched. Reimport your voice and chapter files 
 
 ## Development
 
+For the optional VS Code workflow, read [Start here](START-HERE.md). The assistant tools are separate from the apps.
+
 [Shared engine and worker protocols](docs/engine.md) · [Release checks](docs/release.md) · [Third-party components](THIRD_PARTY.md)
 
 Run `bash tests/check.sh` with Node 24, Python, NumPy and FFmpeg or imageio-ffmpeg. The tests use synthetic tones. A manual GitHub Actions run also builds both Mac apps. Microphone access and real voice quality need a separate Mac test.

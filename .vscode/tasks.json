@@ -1,0 +1,89 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Narrator · Check this Mac",
+      "type": "process",
+      "command": "zsh",
+      "args": [
+        "tools/doctor.zsh"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Narrator · Run portable tests",
+      "type": "process",
+      "command": "zsh",
+      "args": [
+        "tools/check.zsh"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Narrator · Test and build SwiftUI",
+      "type": "process",
+      "command": "zsh",
+      "args": [
+        "tools/native-check.zsh"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Narrator · Build Electron without opening",
+      "type": "process",
+      "command": "env",
+      "args": [
+        "EDKEST_NO_OPEN=1",
+        "zsh",
+        "Install.command",
+        "electron"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Narrator · Delegate Swift check to Claude (uses account)",
+      "type": "process",
+      "command": "node",
+      "args": [
+        "tools/claude.mjs",
+        "swift-test"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    }
+  ]
+}

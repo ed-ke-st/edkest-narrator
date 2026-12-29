@@ -46,3 +46,7 @@ Narrator Library/
 *.aif
 *.ogg
 *.opus
+.team/
+.claude/settings.local.json
+.claude/worktrees/
+*.bundle

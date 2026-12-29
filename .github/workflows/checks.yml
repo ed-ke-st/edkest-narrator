@@ -33,7 +33,7 @@ jobs:
         with:
           node-version: '24'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: EDKEST_NO_OPEN=1 zsh Install.command native
+      - run: zsh tools/native-check.zsh
       - run: |
           app="native/dist/EdKest Narrator.app"
           codesign --verify --deep "$app"
