@@ -67,6 +67,29 @@ def run():
         assert ask("generate", **{**base, "text": "  "})[-1]["event"] == "error"
         assert ask("plan", **{**base, "text": ""})[-1]["passages"] == []
         assert ask("generate", **{**base, "voice": dict(voice, text="")})[-1]["event"] == "error"
+        line = "The same line."
+        second = dict(audio=str(wav), text="A different reference.")
+        mixed = dict(language="en", voice=voice, text=line+"\n\n"+line,
+                     assignments=[dict(text=line, occurrence=1, voice=second)])
+        assert ask("generate", **mixed)[-1]["event"] == "done"
+        pair = ask("plan", **mixed)[-1]["passages"]
+        assert pair[0]["file"] != pair[1]["file"]
+        assert ask("export", path=str(tmp/"mixed.wav"), **mixed)[-1]["event"] == "done"
+        preview = dict(prefix=line+"\n\n", text=line)
+        assert ask("plan", preview=preview, **mixed)[-1]["passages"][0]["file"] == pair[1]["file"]
+        mixed["assignments"][0]["variant"] = 1
+        assert not any(e["event"] == "reading" for e in ask("generate", onlyIndex=0, **mixed))
+        assert ask("generate", onlyIndex=1, **mixed)[-1]["event"] == "done"
+        new = ask("plan", **mixed)[-1]["passages"]
+        assert pair[0]["file"] == new[0]["file"] and pair[1]["file"] != new[1]["file"]
+        revised = dict(mixed, previousText=mixed["text"], text=line+"\n\nRewritten line.")
+        changed = ask("plan", **revised)[-1]
+        assert changed["assignments"][0]["text"] == "Rewritten line."
+        assert changed["assignments"][0]["voice"] == second
+        assert changed["passages"][0]["file"] == pair[0]["file"]
+        assert ask("generate", **revised)[-1]["event"] == "done"
+        assert ask("export", path=str(tmp/"revised.wav"), **revised)[-1]["event"] == "done"
+        assert ask("plan", **dict(revised, text="Intro.\n\n"+mixed["text"]))[-1]["assignments"][0]["occurrence"] == 1
         for code in ("ru","de","fr","es","it","pt"):
             assert ask("generate", **{**base, "language": code, "text": "Test."})[-1]["event"] == "done"
         p.stdin.close(); p.wait(10)

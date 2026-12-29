@@ -6,7 +6,11 @@ Both Mac apps use the same Qwen checkpoint and model wrapper in `engine/narrator
 
 The native app keeps `engine/native_worker.py` alive, sends JSON lines and listens for events by request ID. The worker accepts plan, generate, export and cancel. It unloads the model after five idle minutes. Each app build includes a copy of the engine source, so rebuild both after changing Python. See `tests/test_native.py` for executable examples.
 
-Native retakes are keyed by passage text within a project. Repeated identical passages share one take choice. Expressiveness adjusts the sampling temperature. It cannot guarantee a particular emotional delivery. Playback and export use a pause multiplier.
+Native default-voice retakes are keyed by passage text within a project. An explicit assignment has its own take choice. Expressiveness adjusts the sampling temperature. It cannot guarantee a particular emotional delivery. Playback and export use a pause multiplier.
+
+Each chapter can carry an optional `assignments` array. Each entry contains the planned `text`, zero-based `occurrence` among identical passages in that chapter, a `voice` object with audio path and transcript, and a `variant` number. The same mapping applies to plan, generate and export. A single-passage request can use `onlyIndex` for the index in the plan.
+
+After an edit, Native can send the previous chapter as `previousText` alongside the original assignments. The plan returns updated assignments. Studio accepts a parallel `previousTexts` array with one previous chapter or null per chapter. Both workers match unchanged passages and carry the speaker forward on one-to-one replacements.
 
 ## Electron and CLI worker
 
@@ -31,7 +35,9 @@ Run `engine/render.py` with the narration Python runtime. Write one UTF-8 JSON o
 }
 ```
 
-Use a fresh 13-digit Unix timestamp in milliseconds for every job. The desktop history uses that format to identify take folders. Pass one string per chapter. For preview or chapter mode, send just the selected text. Supported modes are preview, chapter and book. Language is en or ru. Pace runs from 0.75 to 1.25, paragraph pauses from 0 to 2 seconds and takes from 1 to 99.
+Use a fresh 13-digit Unix timestamp in milliseconds for every job. The desktop history uses that format to identify take folders. Pass one string per chapter. Supported modes are preview, chapter and book. Language is en or ru. Pace runs from 0.75 to 1.25, paragraph pauses from 0 to 2 seconds and takes from 1 to 99.
+
+Studio accepts an optional `assignments` array with one list per chapter. Each entry contains the planned `text`, zero-based `occurrence` and sample ID as `voice`. Supply a `transcripts` object keyed by assigned sample ID. To get the passage list, run `python -B engine/render.py --plan` with a JSON string containing one chapter on stdin. For a mixed-voice preview, send the full chapter and a `preview` object with the selected `text` and preceding `prefix`. A single-voice preview can send just the selected text.
 
 Stdout carries one JSON record per line. Progress includes done, total and message. A successful result names the completed folder inside Takes. Failure emits an error and exits nonzero. Read stderr separately for model and dependency messages. Stop the worker process group to cancel. Completed passages survive a stop. A single writer lock protects concurrent rendering. Each client should own its own draft store unless they coordinate edits.
 

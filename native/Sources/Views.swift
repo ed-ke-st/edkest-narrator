@@ -255,7 +255,7 @@ struct EditorView: View {
         return Binding(get: { store.current.chapters.first { $0.id == id }?.text ?? "" }, set: { new in
             var project = store.current
             guard let i = project.chapters.firstIndex(where: { $0.id == id }) else { return }
-            project.chapters[i].text = new
+            project.chapters[i].edit(new)
             store.current = project
         })
     }
@@ -286,8 +286,10 @@ struct EditorView: View {
         .background(Color.paper)
         .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
             guard let view = note.object as? NSTextView, view.string == store.current.chapter.text else { return }
-            let chosen = (view.string as NSString).substring(with: view.selectedRange())
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = (view.string as NSString).substring(with: view.selectedRange())
+            let chosen = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            store.selectionPrefix = (view.string as NSString).substring(to: view.selectedRange().location)
+                + raw.prefix(while: { $0.isWhitespace })
             if store.selected != chosen { store.selected = chosen }
         }
         .onChange(of: project.chapter.id) { store.selected = "" }
@@ -353,7 +355,9 @@ struct PassageRow: View {
     var body: some View {
         let project = store.current
         let key = "\(project.chapter.id)-\(passage.id)"
-        let count = project.takeCount[passage.text] ?? 1, take = project.takes[passage.text] ?? 0
+        let assignment = project.chapter.assignment(for: passage)
+        let count = assignment?.count ?? project.takeCount[passage.text] ?? 1
+        let take = assignment?.take ?? project.takes[passage.text] ?? 0
         HStack(alignment: .top, spacing: 14) {
             Group {
                 if store.job?.projectID == project.id && store.job?.reading == passage.text {
@@ -374,12 +378,27 @@ struct PassageRow: View {
                 Text(passage.text).font(.system(size: 15, design: .serif)).lineSpacing(4).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(passage.file == nil ? Color.soft : Color.ink)
+                Menu {
+                    Button("Default · \(store.voice(project.voiceID)?.name ?? "Choose a voice")") {
+                        store.assign(nil, to: passage)
+                    }
+                    ForEach(store.voices) { voice in
+                        Button(voice.name) { store.assign(voice.id, to: passage) }
+                    }
+                } label: {
+                    Label(assignment.map { store.voice($0.voiceID)?.name ?? "Missing voice" } ?? "Default voice",
+                          systemImage: "person.wave.2")
+                }
+                .menuStyle(.borderlessButton).lineLimit(1).font(.system(size: 12))
+                .accessibilityLabel("Voice for passage \(passage.id + 1)")
+                .accessibilityValue(store.voice(assignment?.voiceID ?? project.voiceID)?.name ?? "Choose a voice")
+                .disabled(store.job != nil || store.exporting || store.voices.isEmpty)
                 if count > 1 {
                     HStack(spacing: 2) {
-                        Button { store.current.takes[passage.text] = take - 1 } label: { Image(systemName: "chevron.left") }
+                        Button { store.selectTake(take - 1, for: passage) } label: { Image(systemName: "chevron.left") }
                             .disabled(take == 0).accessibilityLabel("Previous take")
                         Text("Take \(take + 1) of \(count)").monospacedDigit()
-                        Button { store.current.takes[passage.text] = take + 1 } label: { Image(systemName: "chevron.right") }
+                        Button { store.selectTake(take + 1, for: passage) } label: { Image(systemName: "chevron.right") }
                             .disabled(take >= count - 1).accessibilityLabel("Next take")
                     }
                     .font(.system(size: 12)).buttonStyle(Quiet()).foregroundStyle(Color.soft).disabled(store.job != nil)
@@ -392,9 +411,9 @@ struct PassageRow: View {
             }
             Group {
                 if passage.file == nil {
-                    Button("Generate") { store.generate(passage: passage.text) }
+                    Button("Generate") { store.generate(passage: passage) }
                 } else {
-                    Button("New take") { store.retake(passage.text) }.help("Read this passage again. Earlier takes are kept.")
+                    Button("New take") { store.retake(passage) }.help("Read this passage again. Earlier takes are kept.")
                 }
             }
             .buttonStyle(Outlined(height: 28)).disabled(store.job != nil)
@@ -447,7 +466,7 @@ struct SettingsPanel: View {
             Spacer()
             if let voice { Button("Details") { store.sheet = .details(voice) }.buttonStyle(Quiet()) }
         }
-        Select(label: "Voice sample", value: voice?.name ?? "Choose…") {
+        Select(label: "Default voice", value: voice?.name ?? "Choose…") {
             ForEach(store.voices) { item in
                 Button { store.current.voiceID = item.id } label: {
                     if item.id == voice?.id { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }

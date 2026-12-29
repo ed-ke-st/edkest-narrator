@@ -30,6 +30,8 @@ else
     echo "Install uv (brew install uv) or a native Python 3.12 with pip and try again."
     exit 1
   fi
+  # Older bundled pip versions can reject dependency extra markers such as "music".
+  "$runtime/bin/python" -m pip install --upgrade pip
   "$runtime/bin/python" -m pip install -r requirements.txt
 fi
 "$runtime/bin/python" -B -c 'from mlx_audio.tts.utils import load_model; import imageio_ffmpeg, numpy'

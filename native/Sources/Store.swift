@@ -37,9 +37,53 @@ struct Script: Codable, Identifiable, Hashable {
 
 }
 
+struct VoiceAssignment: Codable, Hashable {
+    let text: String
+    let occurrence: Int
+    let voiceID: UUID
+    var take = 0
+    var count = 1
+}
+
 struct Chapter: Codable, Identifiable, Hashable {
     var id = UUID()
     var text = ""
+    var assignments: [VoiceAssignment]?
+    var previousText: String?
+
+    mutating func edit(_ newText: String) {
+        if assignments?.isEmpty == false && previousText == nil && text != newText {
+            previousText = text
+        }
+        text = newText
+    }
+
+    mutating func applyAssignments(_ items: [[String: Any]]) {
+        let old = assignments ?? []
+        let updated: [VoiceAssignment] = items.compactMap { item in
+            guard let index = item["ruleIndex"] as? Int, old.indices.contains(index),
+                  let text = item["text"] as? String, let occurrence = item["occurrence"] as? Int else { return nil }
+            let rule = old[index]
+            if text == rule.text { return VoiceAssignment(text: text, occurrence: occurrence, voiceID: rule.voiceID,
+                                                            take: rule.take, count: rule.count) }
+            return VoiceAssignment(text: text, occurrence: occurrence, voiceID: rule.voiceID)
+        }
+        assignments = updated.isEmpty ? nil : updated
+        previousText = nil
+    }
+
+    func assignment(for passage: Passage) -> VoiceAssignment? {
+        assignments?.first { $0.text == passage.text && $0.occurrence == passage.occurrence }
+    }
+
+    mutating func assign(_ voiceID: UUID?, to passage: Passage) {
+        var rules = assignments ?? []
+        rules.removeAll { $0.text == passage.text && $0.occurrence == passage.occurrence }
+        if let voiceID {
+            rules.append(VoiceAssignment(text: passage.text, occurrence: passage.occurrence, voiceID: voiceID))
+        }
+        assignments = rules.isEmpty ? nil : rules
+    }
 
     /// The first line, or the line after the front matter when a wider gap sets it apart.
     var name: String {
@@ -98,6 +142,7 @@ enum VoiceSheet: Identifiable {
 struct Passage: Identifiable, Hashable {
     var id: Int
     var text: String
+    var occurrence: Int
     var file: String?
     var seconds: Double?
 }
@@ -127,6 +172,7 @@ final class Store: ObservableObject {
     @Published var passages: [UUID: [Passage]] = [:]
     @Published var saving = false
     @Published var selected = ""
+    var selectionPrefix = ""
     @Published var job: Job?
     @Published var exporting = false
     @Published var problem: String?
@@ -295,6 +341,15 @@ final class Store: ObservableObject {
         } catch { problem = error.localizedDescription; return }
         voices.removeAll { $0.id == voice.id }
         for i in projects.indices where projects[i].voiceID == voice.id { projects[i].voiceID = voices.first?.id }
+        for i in projects.indices {
+            for language in projects[i].editions.keys {
+                guard var chapters = projects[i].editions[language] else { continue }
+                for j in chapters.indices {
+                    chapters[j].assignments?.removeAll { $0.voiceID == voice.id }
+                }
+                projects[i].editions[language] = chapters
+            }
+        }
     }
 
     // MARK: Projects
@@ -391,7 +446,8 @@ final class Store: ObservableObject {
             // Audio already in the player no longer matches these settings.
             if player.key == "joined", id == currentID, let last = before[id],
                last.speed != project.speed || last.pauses != project.pauses || last.takes != project.takes
-                || last.delivery != project.delivery || last.voiceID != project.voiceID { player.stop() }
+                || last.delivery != project.delivery || last.voiceID != project.voiceID
+                || last.editions != project.editions { player.stop() }
             saving = true
             saveTasks[id]?.cancel()
             saveTasks[id] = Task {
@@ -426,10 +482,25 @@ final class Store: ObservableObject {
         return out
     }
 
+    private func chapterBody(_ chapter: Chapter, in project: Project) -> [String: Any] {
+        let assignments: [[String: Any]] = (chapter.assignments ?? []).enumerated().map { index, rule in
+            var item: [String: Any] = ["text": rule.text, "occurrence": rule.occurrence, "variant": rule.take, "ruleIndex": index]
+            if let voice = voice(rule.voiceID) {
+                item["voice"] = ["audio": audio(of: voice).path, "text": voice.text]
+            } else {
+                item["voice"] = NSNull()
+            }
+            return item
+        }
+        var result: [String: Any] = ["text": chapter.text, "ending": project.ends(chapter), "assignments": assignments]
+        if let previousText = chapter.previousText { result["previousText"] = previousText }
+        return result
+    }
+
     private func body(_ project: Project, _ scope: Scope) -> [String: Any] {
         var out = request(project)
         out["chapters"] = (scope == .chapter ? [project.chapter] : project.chapters)
-            .map { ["text": $0.text, "ending": project.ends($0)] }
+            .map { chapterBody($0, in: project) }
         return out
     }
 
@@ -444,6 +515,7 @@ final class Store: ObservableObject {
             hasher.combine(project.delivery)
             hasher.combine(project.takes)
             hasher.combine(voice(project.voiceID))
+            for rule in chapter.assignments ?? [] { hasher.combine(voice(rule.voiceID)) }
             let key = hasher.finalize()
             let touched = text.map { text in passages[chapter.id]?.contains { $0.text == text } ?? false } ?? false
             guard force || touched || planned[chapter.id] != key else { continue }
@@ -455,20 +527,24 @@ final class Store: ObservableObject {
     private func plan(_ chapter: Chapter, in project: Project, delay: Bool) {
         let id = chapter.id
         planTasks[id]?.cancel()
+        let number = (planNumber[id] ?? 0) + 1
+        planNumber[id] = number
         planTasks[id] = Task {
             if delay { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
-            var body = request(project)
-            body["text"] = chapter.text
-            body["ending"] = project.ends(chapter)
-            let number = (planNumber[id] ?? 0) + 1
-            planNumber[id] = number
+            let body = request(project).merging(chapterBody(chapter, in: project)) { _, value in value }
             engine.send("plan", body) { event in
                 guard self.planNumber[id] == number else { return }
                 if event.name == "error" { self.problem = event.message; return }
+                if let rules = event.data["assignments"] as? [[String: Any]],
+                   let i = self.projects.firstIndex(where: { $0.id == project.id }),
+                   let j = self.projects[i].editions[project.language]?.firstIndex(of: chapter) {
+                    self.projects[i].editions[project.language]?[j].applyAssignments(rules)
+                }
                 let items = event.data["passages"] as? [[String: Any]] ?? []
                 self.passages[id] = items.enumerated().map { i, item in
                     Passage(id: i, text: item["text"] as? String ?? "",
+                            occurrence: item["occurrence"] as? Int ?? 0,
                             file: item["file"] as? String, seconds: item["seconds"] as? Double)
                 }
             }
@@ -536,10 +612,19 @@ final class Store: ObservableObject {
         })
     }
 
-    func generate(passage text: String) {
+    func assign(_ voiceID: UUID?, to passage: Passage) {
+        var project = current
+        project.chapters[project.index].assign(voiceID, to: passage)
+        player.stop()
+        passages[project.chapter.id]?[passage.id].file = nil
+        passages[project.chapter.id]?[passage.id].seconds = nil
+        current = project
+    }
+
+    func generate(passage: Passage) {
         let project = current
         var body = body(project, .chapter)
-        body["only"] = [text]
+        body["onlyIndex"] = passage.id
         start(project, body, title: "One passage", total: 1)
     }
 
@@ -547,8 +632,13 @@ final class Store: ObservableObject {
     func preview(_ text: String) {
         let project = current
         var body = request(project)
-        body["text"] = text
-        body["ending"] = false
+        if project.chapter.assignments?.isEmpty == false {
+            body = self.body(project, .chapter)
+            body["preview"] = ["text": text, "prefix": selected.isEmpty ? "" : selectionPrefix]
+        } else {
+            body["text"] = text
+            body["ending"] = false
+        }
         start(project, body, title: "Preview", total: 1, then: { [weak self] in
             self?.listen(project, body, title: "Preview", play: true)
         })
@@ -560,19 +650,46 @@ final class Store: ObservableObject {
         engine.cancel()
     }
 
-    func retake(_ text: String) {
+    func selectTake(_ take: Int, for passage: Passage) {
+        var project = current
+        if let i = project.chapter.assignments?.firstIndex(where: {
+            $0.text == passage.text && $0.occurrence == passage.occurrence
+        }) {
+            project.chapters[project.index].assignments?[i].take = take
+        } else {
+            project.takes[passage.text] = take
+        }
+        current = project
+    }
+
+    func retake(_ passage: Passage) {
         guard job == nil else { return }
         var project = current
+        let text = passage.text
+        let oldChapter = project.chapter
         let (oldTake, oldCount) = (project.takes[text], project.takeCount[text])
         let next = oldCount ?? 1
-        project.takes[text] = next
-        project.takeCount[text] = next + 1
+        if let i = oldChapter.assignments?.firstIndex(where: {
+            $0.text == text && $0.occurrence == passage.occurrence
+        }), var rule = oldChapter.assignments?[i] {
+            rule.take = rule.count
+            rule.count += 1
+            project.chapters[project.index].assignments?[i] = rule
+        } else {
+            project.takes[text] = next
+            project.takeCount[text] = next + 1
+        }
         current = project
         var body = body(project, .chapter)
-        body["only"] = [text]
+        body["onlyIndex"] = passage.id
         let id = project.id
         start(project, body, title: "New take", total: 1, undo: { [weak self] in
             guard let self, let i = self.projects.firstIndex(where: { $0.id == id }) else { return }
+            if oldChapter.assignment(for: passage) != nil {
+                guard let j = self.projects[i].editions[project.language]?.firstIndex(where: { $0.id == oldChapter.id }) else { return }
+                self.projects[i].editions[project.language]?[j].assignments = oldChapter.assignments
+                return
+            }
             self.projects[i].takes[text] = oldTake
             self.projects[i].takeCount[text] = oldCount
         })

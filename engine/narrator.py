@@ -18,6 +18,69 @@ LABEL = {"ru": "Озвучено с помощью ИИ.", "en": "AI-generated n
 def clean(s):
     return " ".join(s.split())
 
+def rebase_assignments(before, after, assignments):
+    """Keep the speaker on a rewritten line and follow unchanged lines past insertions."""
+    def keys(atoms):
+        return [(text, occurrence) for text, _, occurrence, _ in assigned_passages(atoms, [])]
+
+    old, new = keys(before), keys(after)
+    positions = {}
+    start = 0
+    while start < min(len(old), len(new)) and old[start][0] == new[start][0]:
+        positions[start] = start
+        start += 1
+    end_old, end_new = len(old), len(new)
+    while end_old > start and end_new > start and old[end_old-1][0] == new[end_new-1][0]:
+        end_old -= 1
+        end_new -= 1
+        positions[end_old] = end_new
+    if end_old == end_new:
+        positions.update((i, i) for i in range(start, end_old))
+    else:
+        # A split or merge is ambiguous. Retain the unchanged lines in the edited region.
+        remaining = {key: i for i, key in enumerate(new[start:end_new], start)}
+        for i in range(start, end_old):
+            if old[i] in remaining:
+                positions[i] = remaining[old[i]]
+    indices = {key: i for i, key in enumerate(old)}
+    result = []
+    for rule in assignments:
+        i = indices.get((rule["text"], rule["occurrence"]))
+        if i in positions:
+            text, occurrence = new[positions[i]]
+            updated = dict(rule, text=text, occurrence=occurrence)
+            if rule["text"] != text and "variant" in updated:
+                updated["variant"] = 0
+            result.append(updated)
+    return result
+
+def assigned_passages(atoms, assignments, preview=None):
+    """Match within one chapter. A preview keeps the voices of the original passages."""
+    overrides = {(item["text"], item["occurrence"]): item for item in assignments}
+    occurrences = {}
+    offset = 0
+    first_gap = None
+    if preview is not None:
+        prefix = preview["prefix"]
+        start = len(clean(prefix)) + int(bool(prefix.strip()) and prefix[-1].isspace())
+        end = start + len(clean(preview["text"]))
+    for text, gap in atoms:
+        occurrence = occurrences.get(text, 0)
+        occurrences[text] = occurrence + 1
+        assignment = overrides.get((text, occurrence))
+        if preview is not None:
+            if offset == 0:
+                first_gap = gap
+            piece = text[max(0, start - offset):max(0, end - offset)].strip()
+            offset += len(text) + 1
+            if not piece:
+                continue
+            text = piece
+            if first_gap is not None:
+                gap = first_gap
+                first_gap = None
+        yield text, gap, occurrence, assignment
+
 def digest(*parts):
     h = hashlib.sha256()
     for part in parts:

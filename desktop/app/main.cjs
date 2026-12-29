@@ -57,6 +57,22 @@ function connect(){
     return fs.readFileSync(join(voices,id+'.wav'))
   })
   invoke('history',getHistory)
+  invoke('plan',request=>new Promise((resolve,reject)=>{
+    if(typeof request?.text!=='string'||request.text.length>400000)return reject(Error('Split this chapter into shorter sections.'))
+    const child=spawn(python,['-B',join(engine,'render.py'),'--plan'],{cwd:local})
+    let output=''
+    child.stdout.on('data',chunk=>{output+=chunk})
+    child.on('error',reject)
+    child.stdin.on('error',reject)
+    child.on('close',code=>{
+      try{
+        const result=JSON.parse(output)
+        if(code!==0)throw Error(result.error||'Could not split this chapter.')
+        resolve(result)
+      }catch(error){reject(error)}
+    })
+    child.stdin.end(JSON.stringify(request))
+  }))
   invoke('listen',folder=>fs.readFileSync(output(folder)))
   invoke('reveal',folder=>folder?shell.showItemInFolder(output(folder)):shell.openPath(out))
   invoke('exportFile',async(folder,ext)=>{

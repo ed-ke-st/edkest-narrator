@@ -9,6 +9,7 @@ const ref=new Audio()
 const project=()=>data.projects[data.current]
 const texts=()=>project().scripts[project().lang]
 const sample=()=>data.voices.find(x=>x.id===project().voice)
+const assignments=()=>project().assignments?.[project().lang]||[]
 const seconds=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')
 function problem(e){
   const msg=String(e.message||e).replace(/^Error invoking remote method '[^']+': Error: /,'')
@@ -106,6 +107,8 @@ $('add').onclick=()=>{
 }
 $('remove').onclick=()=>{
   if(texts().length>1&&confirm('Remove this chapter from the Studio draft?')){
+    assignments().splice(project().index,1)
+    project().previousTexts?.[project().lang]?.splice(project().index,1)
     texts().splice(project().index,1);draw();save()
   }
 }
@@ -117,10 +120,55 @@ $('textFile').onchange=async e=>{
   const p=project(),list=texts()
   const chapters=await Promise.all(files.map(f=>f.text()))
   if(chapters.some(t=>!t.trim()))return problem('One of these files is empty.')
-  if(list.length===1&&!list[0])list.pop()
+  if(list.length===1&&!list[0]){
+    list.pop()
+    p.assignments?.[p.lang]?.splice(0,1)
+    p.previousTexts?.[p.lang]?.splice(0,1)
+  }
   p.index=list.length;list.push(...chapters);draw();save()
 }
-$('script').oninput=e=>{texts()[project().index]=e.target.value;nav();count();save()}
+$('script').oninput=e=>{
+  const p=project(),index=p.index
+  if(assignments()[index]?.length){
+    const sources=(p.previousTexts??={})[p.lang]??=[]
+    sources[index]??=texts()[index]
+  }
+  texts()[index]=e.target.value;nav();count();save()
+}
+$('passages').onclick=async()=>{
+  const p=project(),index=p.index,lang=p.lang,text=texts()[index]
+  if(!text.trim())return problem('Add some text to this chapter first.')
+  if(!sample())return problem('Add a voice sample first.')
+  const previousText=p.previousTexts?.[lang]?.[index]
+  const result=await api.plan({text,previousText,assignments:assignments()[index]||[]})
+  if(project()!==p||p.index!==index||p.lang!==lang||texts()[index]!==text)return
+  const rules=result.assignments
+  if(previousText!=null){
+    assignments()[index]=rules
+    p.previousTexts[lang][index]=null
+    save()
+  }
+  const rows=result.passages.map(({text,occurrence},i)=>{
+    const row=document.createElement('label')
+    const select=document.createElement('select')
+    select.setAttribute('aria-label','Voice for passage '+(i+1))
+    select.append(new Option('Default · '+sample().name,''))
+    for(const voice of data.voices)select.append(new Option(voice.name,voice.id))
+    const match=rule=>rule.text===text&&rule.occurrence===occurrence
+    select.value=rules.find(match)?.voice||''
+    select.onchange=()=>{
+      const chapters=(p.assignments??={})[lang]??=[]
+      const next=(chapters[index]||[]).filter(rule=>!match(rule))
+      if(select.value)next.push({text,occurrence,voice:select.value})
+      chapters[index]=next
+      save()
+    }
+    row.append(text,select)
+    return row
+  })
+  $('passageList').replaceChildren(...rows)
+  $('passageVoices').showModal()
+}
 document.addEventListener('selectionchange',()=>{if(data)count()})
 for(const k of ['pause','pace'])$(k).oninput=e=>{project()[k]=Number(e.target.value);controls();save()}
 $('reset').onclick=()=>{Object.assign(project(),{pace:1,pause:.45,take:1});controls();save()}
@@ -297,14 +345,26 @@ async function generate(mode){
   if(!sample())return modal('record')
   const p=project(),el=$('script')
   let lines=mode==='book'?texts():[el.value]
+  const rules=mode==='book'?lines.map((_,i)=>assignments()[i]||[]):[assignments()[p.index]||[]]
+  let preview
   if(mode==='preview'){
     const selected=el.value.slice(el.selectionStart,el.selectionEnd).trim()
     const first=el.value.trim().split(/\n\s*\n/)[0]
-    lines=[selected||first.slice(0,280).replace(/\s+\S*$/g,m=>first.length>280?'':m)]
-    if(lines[0].length>900)return problem('Choose a shorter preview of up to 900 characters.')
+    const text=selected||first.slice(0,280).replace(/\s+\S*$/g,m=>first.length>280?'':m)
+    if(text.length>900)return problem('Choose a shorter preview of up to 900 characters.')
+    if(rules[0].length)preview={text,prefix:selected?el.value.slice(0,el.selectionStart)+el.value.slice(el.selectionStart,el.selectionEnd).match(/^\s*/)[0]:''}
+    else lines=[text]
   }
   if(lines.some(t=>!t.trim()))return problem('Please enter text for each chapter you want to generate.')
   const spec={lang:p.lang,title:p.title,mode,texts:lines,voice:p.voice,transcript:sample().text,pace:p.pace,pause:p.pause,take:p.take}
+  if(rules.some(list=>list.length)){
+    spec.assignments=rules
+    const sources=p.previousTexts?.[p.lang]||[]
+    spec.previousTexts=mode==='book'?lines.map((_,i)=>sources[i]??null):[sources[p.index]??null]
+    const assigned=new Set(rules.flat().map(rule=>rule.voice))
+    spec.transcripts=Object.fromEntries(data.voices.filter(voice=>assigned.has(voice.id)).map(voice=>[voice.id,voice.text]))
+    if(preview)spec.preview=preview
+  }
   $('player').pause();ref.pause();current=null;running(true)
   $('progress').removeAttribute('value')
   setStatus('Preparing the local voice…',p.title+' · '+p.lang.toUpperCase()+' · '+mode)

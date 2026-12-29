@@ -44,6 +44,14 @@ def split(text, ending):
     return [(s, .25 if i == 0 else gap) for i, (s, gap) in enumerate(atoms)]
 
 
+def chapter_assignments(chapter, part):
+    rules = chapter.get("assignments", [])
+    if rules and "previousText" in chapter:
+        before = split(chapter["previousText"], chapter.get("ending", True))
+        return n.rebase_assignments(before, part, rules)
+    return rules
+
+
 def passages_of(req):
     """One text, or several chapters read as one piece."""
     out = []
@@ -51,7 +59,11 @@ def passages_of(req):
         part = split(chapter["text"], chapter.get("ending", True))
         if part and out:
             part[0] = (part[0][0], 1.3)
-        out += part
+        for text, gap, occurrence, assignment in n.assigned_passages(
+                part, chapter_assignments(chapter, part), req.get("preview")):
+            voice = assignment["voice"] if assignment else req.get("voice")
+            variant = assignment.get("variant", 0) if assignment else (req.get("variants") or {}).get(text, 0)
+            out.append((text, gap, occurrence, voice, int(variant)))
     return out
 
 
@@ -68,6 +80,14 @@ def reference_key(voice):
     if not text or not source.is_file():
         return None
     return n.digest(source.read_bytes(), text)
+
+
+def lookup_voice(cache, voice, resolve):
+    """Read each reference once per request, including repeated passages."""
+    key = (voice["audio"], voice["text"]) if voice else None
+    if key not in cache:
+        cache[key] = resolve(voice)
+    return cache[key]
 
 
 def reference(voice):
@@ -133,26 +153,30 @@ reader = Reader()
 
 
 def op_plan(req):
-    refkey = reference_key(req.get("voice"))
     opts = options(req)
-    variants = req.get("variants") or {}
+    keys = {}
     out = []
-    for i, (text, gap) in enumerate(passages_of(req)):
-        item = dict(index=i, text=text, gap=gap, variant=int(variants.get(text, 0)))
+    for i, (text, gap, occurrence, voice, variant) in enumerate(passages_of(req)):
+        item = dict(index=i, text=text, gap=gap, occurrence=occurrence, variant=variant)
+        refkey = lookup_voice(keys, voice, reference_key)
         if refkey:
             path, _ = passage_file(refkey, req["language"], text, opts, item["variant"])
             seconds = saved(path)
             if seconds:
                 item.update(file=str(path), seconds=seconds)
         out.append(item)
-    return dict(passages=out)
+    result = dict(passages=out)
+    if "previousText" in req:
+        part = split(req["text"], req.get("ending", True))
+        result["assignments"] = chapter_assignments(req, part)
+    return result
 
 
 def op_generate(req):
     passages = passages_of(req)
     if not passages:
         raise ValueError("Add some text to read.")
-    code, opts, variants = req["language"], options(req), req.get("variants") or {}
+    code, opts = req["language"], options(req)
     only = req.get("only")
     # The same lock as render.py, so two readings never compete for memory.
     with (n.ROOT / "running").open("a") as lock:
@@ -160,11 +184,14 @@ def op_generate(req):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("Another reading is running in the Narrator folder. Let it finish first.")
-        ref, script, refkey = reference(req["voice"])
-        for i, (text, _) in enumerate(passages):
+        refs = {}
+        for i, (text, _, _, voice, variant) in enumerate(passages):
+            if "onlyIndex" in req and i != req["onlyIndex"]:
+                continue
             if only is not None and text not in only:
                 continue
-            path, seed = passage_file(refkey, code, text, opts, int(variants.get(text, 0)))
+            ref, script, refkey = lookup_voice(refs, voice, reference)
+            path, seed = passage_file(refkey, code, text, opts, variant)
             seconds = saved(path)
             if not seconds:
                 if cancelled.is_set():
@@ -196,15 +223,18 @@ def op_generate(req):
 
 def op_export(req):
     passages = passages_of(req)
-    refkey = reference_key(req.get("voice"))
-    if not passages or not refkey:
+    if not passages:
         raise ValueError("Generate the audio first.")
-    opts, variants = options(req), req.get("variants") or {}
+    opts = options(req)
     speed = min(1.5, max(.5, float(req.get("speed", 1))))
     pauses = min(4., max(0., float(req.get("pauses", 1))))
     def blocks():
-        for text, gap in passages:
-            path, _ = passage_file(refkey, req["language"], text, opts, int(variants.get(text, 0)))
+        keys = {}
+        for text, gap, _, voice, variant in passages:
+            refkey = lookup_voice(keys, voice, reference_key)
+            if not refkey:
+                raise ValueError("Generate the audio first.")
+            path, _ = passage_file(refkey, req["language"], text, opts, variant)
             if not saved(path):
                 raise ValueError("Some passages haven't been generated yet.")
             yield np.zeros(round(n.RATE * gap * pauses * speed), np.float32)

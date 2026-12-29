@@ -21,9 +21,23 @@ struct NativeSmoke {
         precondition(!book.ends(ru))
         book.takes[ru.text] = 2
         book.takeCount[ru.text] = 3
+        let line = Passage(id: 1, text: "Hello.", occurrence: 1)
+        let voice = UUID()
+        book.chapters[0].assign(voice, to: line)
         let saved = try JSONEncoder().encode(book)
         let loaded = try JSONDecoder().decode(Project.self, from: saved)
         precondition(loaded == book && loaded.editions["en"]?.count == 2)
+        precondition(loaded.chapter.assignment(for: line)?.voiceID == voice)
+        precondition(loaded.chapter.assignment(for: Passage(id: 0, text: line.text, occurrence: 0)) == nil)
+        let legacy = try JSONDecoder().decode(Chapter.self, from: JSONEncoder().encode(first))
+        precondition(legacy.assignments == nil)
+        var edited = loaded.chapter
+        edited.edit("New text")
+        edited.edit("New text again")
+        precondition(edited.previousText == loaded.chapter.text)
+        edited.applyAssignments([["ruleIndex": 0, "text": "New text again", "occurrence": 0]])
+        precondition(edited.previousText == nil && edited.assignments?.first?.voiceID == voice)
+        precondition(edited.assignments?.first?.text == edited.text)
         print("Native chapter names, language switching, ending and project persistence passed.")
     }
 }

@@ -46,6 +46,10 @@ You can copy the generated apps to Applications on the same Mac. The native buil
 3. Generate a chapter. In the native app, open **Passages** to audition and replace individual readings. Identical repeated text shares a take choice. Adjusting pace and pauses reuses generated speech.
 4. Use the arrow beside Generate to select **Entire project**. If you stop, rerun with the same settings to reuse finished passages. In the native app, choose **Export** after generation. In Studio, previous renders are available under **Takes**.
 
+To use several voices, add a sample and transcript for each speaker. Set the project’s **Default voice**, then open **Passages** in Narrator or **Passage voices** in Studio. Choose a voice for each line that needs a different speaker. Choose **Default** to follow the project voice again.
+
+Rewriting a passage keeps its assigned voice. Repeated lines can have different speakers. If you split or merge passages, check the resulting voice choices.
+
 Listen through for mispronunciations and missed or repeated words. Only reproduce voices you have permission to use. Tell listeners when the narration is synthetic.
 
 ## Command line
