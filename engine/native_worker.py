@@ -1,0 +1,295 @@
+"""Engine for the EdKest Narrator app. JSON lines in on stdin, JSON lines out on stdout.
+
+The core handles synthesis, segmentation and audio cleanup. This worker manages
+passage planning, individual takes, generation, cancellation and exports.
+"""
+from pathlib import Path
+import fcntl, gc, json, os, queue, sys, threading, traceback, uuid
+
+# Libraries print to stdout. Keep the real one for the protocol and send the rest to stderr.
+WIRE = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+os.dup2(2, 1)
+os.umask(0o077)
+import numpy as np
+import narrator as n
+
+n.LANG.update(de="German", fr="French", es="Spanish", it="Italian", pt="Portuguese")
+DEFAULTS = dict(temperature=.75, top_p=1.0, top_k=50, repetition_penalty=1.5)
+IDLE_SECONDS = 300
+cancelled = threading.Event()
+
+
+class Cancelled(Exception):
+    pass
+
+
+def send(event, **data):
+    WIRE.write(json.dumps(dict(event=event, **data), ensure_ascii=False) + "\n")
+    WIRE.flush()
+
+
+class Script:
+    """Lets narrator.chapter() read text that isn't in a file."""
+    def __init__(self, text):
+        self.text = text
+
+    def read_text(self, encoding=None):
+        return self.text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def split(text, ending):
+    if not text.strip():
+        return []
+    atoms = n.chapter(Script(text), ending)
+    return [(s, .25 if i == 0 else gap) for i, (s, gap) in enumerate(atoms)]
+
+
+def passages_of(req):
+    """One text, or several chapters read as one piece."""
+    out = []
+    for chapter in req.get("chapters") or [req]:
+        part = split(chapter["text"], chapter.get("ending", True))
+        if part and out:
+            part[0] = (part[0][0], 1.3)
+        out += part
+    return out
+
+
+def options(req):
+    given = req.get("settings") or {}
+    return {k: round(type(v)(given.get(k, v)), 3) for k, v in DEFAULTS.items()}
+
+
+def reference_key(voice):
+    if not voice:
+        return None
+    text = n.clean(voice.get("text") or "")
+    source = Path(voice["audio"])
+    if not text or not source.is_file():
+        return None
+    return n.digest(source.read_bytes(), text)
+
+
+def reference(voice):
+    key = reference_key(voice)
+    if not key:
+        raise ValueError("This voice needs a recording and the exact words spoken in it.")
+    wav = n.CACHE / f"reference-{key}.wav"
+    if not wav.exists():
+        tmp = wav.with_suffix(".part.wav")
+        n.ffmpeg("-protocol_whitelist", "file,pipe", "-i", voice["audio"], "-vn", "-ac", "1", "-ar", n.RATE, "-c:a", "pcm_s16le", tmp)
+        tmp.replace(wav)
+    x = n.read_wav(wav)
+    if not 3 <= len(x) / n.RATE <= 30.5:
+        raise ValueError("Use a recording between 3 and 30 seconds. Aim for 10 to 15.")
+    if np.max(np.abs(x)) < .01:
+        raise ValueError("This recording is almost silent. Check the microphone and record it again.")
+    return wav, n.clean(voice["text"]), key
+
+
+def passage_file(refkey, code, text, opts, variant):
+    key = n.digest(n.REV, "app-v1", refkey, code, text, json.dumps(opts, sort_keys=True), variant)
+    return n.CACHE / f"{key}.wav", int(key[:8], 16)
+
+
+LENGTHS = {}
+
+
+def saved(path):
+    """Seconds of finished audio, or None. Remembers files it has already checked."""
+    try:
+        stat = path.stat()
+        key = (path, stat.st_mtime_ns, stat.st_size)
+        if key not in LENGTHS:
+            LENGTHS[key] = len(n.read_wav(path)) / n.RATE
+        return LENGTHS[key]
+    except Exception:
+        return None
+
+
+class Reader(n.Reader):
+    def __init__(self):
+        super().__init__(None, None)
+
+    def load(self):
+        try:
+            super().load()
+        except Exception:
+            self.model = None
+            raise
+
+    def unload(self):
+        if self.model is not None:
+            self.model = None
+            gc.collect()
+            self.mx.clear_cache()
+
+    def read(self, ref, script, code, text, seed, opts):
+        self.ref, self.script = ref, script
+        return self(code, text, seed, settings=opts)
+
+
+reader = Reader()
+
+
+def op_plan(req):
+    refkey = reference_key(req.get("voice"))
+    opts = options(req)
+    variants = req.get("variants") or {}
+    out = []
+    for i, (text, gap) in enumerate(passages_of(req)):
+        item = dict(index=i, text=text, gap=gap, variant=int(variants.get(text, 0)))
+        if refkey:
+            path, _ = passage_file(refkey, req["language"], text, opts, item["variant"])
+            seconds = saved(path)
+            if seconds:
+                item.update(file=str(path), seconds=seconds)
+        out.append(item)
+    return dict(passages=out)
+
+
+def op_generate(req):
+    passages = passages_of(req)
+    if not passages:
+        raise ValueError("Add some text to read.")
+    code, opts, variants = req["language"], options(req), req.get("variants") or {}
+    only = req.get("only")
+    # The same lock as render.py, so two readings never compete for memory.
+    with (n.ROOT / "running").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another reading is running in the Narrator folder. Let it finish first.")
+        ref, script, refkey = reference(req["voice"])
+        for i, (text, _) in enumerate(passages):
+            if only is not None and text not in only:
+                continue
+            path, seed = passage_file(refkey, code, text, opts, int(variants.get(text, 0)))
+            seconds = saved(path)
+            if not seconds:
+                if cancelled.is_set():
+                    raise Cancelled
+                if reader.model is None:
+                    send("loading", id=req["id"])
+                    reader.load()
+                    if cancelled.is_set():
+                        raise Cancelled
+                send("reading", id=req["id"], index=i, text=text)
+                for attempt in range(3):
+                    raw = reader.read(ref, script, code, text, (seed + attempt) % 2**32, opts)
+                    try:
+                        x = n.prepare(raw, text)
+                        break
+                    except ValueError as exc:
+                        print(f"passage {i}: {exc}", file=sys.stderr)
+                        if attempt == 2:
+                            raise ValueError(
+                                f"Passage {i + 1} didn't come out right after three tries. "
+                                "Try another take, or reword it.") from exc
+                        if cancelled.is_set():
+                            raise Cancelled
+                n.write_wav(path, [x])
+                seconds = len(x) / n.RATE
+            send("passage", id=req["id"], index=i, text=text, file=str(path), seconds=seconds)
+    return {}
+
+
+def op_export(req):
+    passages = passages_of(req)
+    refkey = reference_key(req.get("voice"))
+    if not passages or not refkey:
+        raise ValueError("Generate the audio first.")
+    opts, variants = options(req), req.get("variants") or {}
+    speed = min(1.5, max(.5, float(req.get("speed", 1))))
+    pauses = min(4., max(0., float(req.get("pauses", 1))))
+    def blocks():
+        for text, gap in passages:
+            path, _ = passage_file(refkey, req["language"], text, opts, int(variants.get(text, 0)))
+            if not saved(path):
+                raise ValueError("Some passages haven't been generated yet.")
+            yield np.zeros(round(n.RATE * gap * pauses * speed), np.float32)
+            yield n.read_wav(path)
+        yield np.zeros(round(n.RATE * .85 * speed), np.float32)
+
+    dest = Path(req["path"])
+    if dest.suffix.lower() not in (".mp3",".wav"):
+        raise ValueError("Export to an MP3 or WAV file.")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    joined = n.CACHE / f"app-joined-{os.getpid()}.wav"
+    tmp = dest.with_name(f".narrator-{uuid.uuid4().hex}{dest.suffix}")
+    try:
+        n.write_wav(joined, blocks())
+        tempo = ["-af", f"atempo={speed:.3f}"] if abs(speed - 1) > .004 else []
+        if dest.suffix.lower() == ".mp3":
+            cover = req.get("cover")
+            art = ["-i", cover, "-map", "0:a", "-map", "1:v", "-c:v", "mjpeg",
+                   "-vf", "scale=800:800:force_original_aspect_ratio=decrease",
+                   "-disposition:v", "attached_pic", "-metadata:s:v", "title=Cover",
+                   "-metadata:s:v", "comment=Cover (front)"] if cover and Path(cover).is_file() else []
+            label = "Озвучено с помощью ИИ." if req["language"] == "ru" else "AI narration."
+            n.ffmpeg("-i", joined, *art, *tempo, "-c:a", "libmp3lame", "-b:a", "128k", "-ar", n.RATE,
+                     "-id3v2_version", "3", "-metadata", "artist=" + (req.get("author") or ""),
+                     "-metadata", "title=" + (req.get("title") or ""), "-metadata", "genre=Spoken Word",
+                     "-metadata", "comment=" + label, tmp)
+        else:
+            n.ffmpeg("-i", joined, *tempo, "-ac", "1", "-ar", n.RATE, "-c:a", "pcm_s16le", tmp)
+        tmp.replace(dest)
+    finally:
+        joined.with_suffix(".part.wav").unlink(missing_ok=True)
+        joined.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+    return dict(file=str(dest))
+
+
+OPS = dict(plan=op_plan, generate=op_generate, export=op_export)
+
+
+def listen(inbox):
+    for line in sys.stdin:
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        if req.get("op") == "cancel":
+            cancelled.set()
+        else:
+            if req.get("op") == "generate":
+                cancelled.clear()
+            inbox.put(req)
+    os._exit(0)  # The app has gone. Saved passages are already on disk.
+
+
+def main():
+    n.CACHE.mkdir(parents=True, exist_ok=True)
+    generating, quick = queue.Queue(), queue.Queue()
+
+    class Inbox:
+        # Planning stays responsive while the model is reading.
+        def put(self, req):
+            (generating if req.get("op") == "generate" else quick).put(req)
+
+    def handle(req):
+        try:
+            send("done", id=req["id"], **OPS[req["op"]](req))
+        except Cancelled:
+            send("cancelled", id=req["id"])
+        except Exception as exc:
+            traceback.print_exc()
+            send("error", id=req.get("id"), message=str(exc) or type(exc).__name__)
+
+    def quick_loop():
+        while True:
+            handle(quick.get())
+
+    threading.Thread(target=listen, args=(Inbox(),), daemon=True).start()
+    threading.Thread(target=quick_loop, daemon=True).start()
+    send("ready")
+    while True:
+        try:
+            handle(generating.get(timeout=IDLE_SECONDS))
+        except queue.Empty:
+            reader.unload()  # Give the memory back when nobody is generating.
+
+
+if __name__ == "__main__":
+    main()

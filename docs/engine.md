@@ -1,8 +1,18 @@
 # Shared engine
 
-The desktop renderer sends one job through a restricted Electron preload bridge. The main process starts a local Python worker. A second client can use the same worker without installing Electron or running a web service.
+Both Mac apps use the same Qwen checkpoint and model wrapper in `engine/narrator.py`. They deliberately have separate project formats, text segmentation, seeds and take caches. A shared lock serializes generation. Quit one app before long jobs in the other if memory is tight.
 
-## Calling the worker
+## SwiftUI worker
+
+The native app keeps `engine/native_worker.py` alive, sends JSON lines and listens for events by request ID. The worker accepts plan, generate, export and cancel. It unloads the model after five idle minutes. Each app build includes a copy of the engine source, so rebuild both after changing Python. See `tests/test_native.py` for executable examples.
+
+Native retakes are keyed by passage text within a project. Repeated identical passages share one take choice. Expressiveness adjusts the sampling temperature. It cannot guarantee a particular emotional delivery. Playback and export use a pause multiplier.
+
+## Electron and CLI worker
+
+The Electron renderer sends one job through a restricted Electron preload bridge. The main process starts a local Python worker. The CLI calls the same rendering functions directly.
+
+### Calling the Electron worker
 
 Run `engine/render.py` with the narration Python runtime. Write one UTF-8 JSON object to stdin and close the stream. The worker expects a mono 24 kHz PCM16 reference WAV at `Voices/<voice>.wav` under the application data directory. Use a short lowercase ID with letters, digits or hyphens. The CLI shows how to convert a local reference using FFmpeg. Use an isolated `EDKEST_HOME` directory for testing.
 

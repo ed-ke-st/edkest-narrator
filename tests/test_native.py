@@ -1,0 +1,76 @@
+"""Exercise the native JSON-lines worker in isolation, using generated tones."""
+from pathlib import Path
+import json, os, subprocess, sys, tempfile
+import numpy as np
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'engine'))
+import narrator
+FAKE = """
+import sys, numpy as np
+sys.argv=['engine']; sys.path.insert(0, {app!r})
+import native_worker as e
+calls=[]
+def load(self): self.model=object()
+def read(self, ref, script, code, text, seed, opts):
+    s=max(.6,len(text)/15)
+    return (.15*np.sin(np.arange(int(24000*s))*2*np.pi*(200+seed%200)/24000)).astype('float32')
+e.Reader.load=load; e.Reader.read=read; e.Reader.unload=lambda self: None
+e.main()
+"""
+
+def run():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        cmd = ["-c", FAKE.format(app=str(ROOT/"engine"))]
+        env = dict(os.environ, EDKEST_HOME=str(tmp))
+        p = subprocess.Popen([sys.executable, *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             env=env, stderr=subprocess.DEVNULL, text=True)
+        count = 0
+        def ask(op, **kw):
+            nonlocal count
+            count += 1
+            p.stdin.write(json.dumps(dict(id=count, op=op, **kw))+"\n"); p.stdin.flush()
+            events = []
+            while True:
+                line = p.stdout.readline()
+                assert line, "engine stopped"
+                events.append(json.loads(line))
+                if events[-1]["event"] in ("done", "error", "cancelled"): return events
+        assert json.loads(p.stdout.readline())["event"] == "ready"
+        wav = tmp / 'test.wav'
+        narrator.write_wav(wav,[.2*np.sin(np.arange(narrator.RATE*5)*.11)])
+        voice = dict(audio=str(wav), text="A synthetic test.")
+        base = dict(language="en", voice=voice)
+        base["text"] = "A title.\n\n" + "This paragraph is long enough to stand on its own as a passage, I would think.\n\n"*2 + "The end."
+        plan = ask("plan", **base)[-1]["passages"]
+        assert plan and all("file" not in x for x in plan)
+        assert ask("export", path=str(tmp/"x.wav"), **base)[-1]["event"] == "error"
+        done = ask("generate", **base)
+        assert done[-1]["event"] == "done", done
+        made = [e for e in done if e["event"] == "passage"]
+        assert len(made) == len(plan)
+        assert all("file" in x for x in ask("plan", **base)[-1]["passages"])
+        assert not [e for e in ask("generate", **base) if e["event"] == "reading"], "should reuse saved audio"
+        for speed, name in ((1, "a.wav"), (1.25, "b.wav"), (1, "c.mp3")):
+            r = ask("export", path=str(tmp/name), speed=speed, title="T", author="A", **base)[-1]
+            assert r["event"] == "done" and Path(r["file"]).stat().st_size > 5000, r
+        assert (tmp/"b.wav").stat().st_size < (tmp/"a.wav").stat().st_size
+        retake = ask("generate", variants={plan[0]["text"]: 1}, **base)
+        assert len([e for e in retake if e["event"] == "reading"]) == len([x for x in plan if x["text"] == plan[0]["text"]])
+        hot = ask("generate", settings=dict(temperature=1.0), only=[plan[0]["text"]], **base)
+        assert len([e for e in hot if e["event"] == "reading"]) == 1
+        book = dict(language="en", voice=voice, chapters=[dict(text=base["text"]), dict(text="Another chapter entirely.", ending=False)])
+        assert len(ask("plan", **book)[-1]["passages"]) == len(plan) + 1
+        made = ask("generate", **book)
+        assert [e["text"] for e in made if e["event"] == "reading"] == ["Another chapter entirely."]
+        assert ask("export", path=str(tmp/"book.mp3"), **book)[-1]["event"] == "done"
+        assert ask("generate", **{**base, "text": "  "})[-1]["event"] == "error"
+        assert ask("plan", **{**base, "text": ""})[-1]["passages"] == []
+        assert ask("generate", **{**base, "voice": dict(voice, text="")})[-1]["event"] == "error"
+        for code in ("ru","de","fr","es","it","pt"):
+            assert ask("generate", **{**base, "language": code, "text": "Test."})[-1]["event"] == "done"
+        p.stdin.close(); p.wait(10)
+        print("Native worker protocol, retakes, cache and exports passed with tones.")
+
+if __name__=="__main__":
+    run()

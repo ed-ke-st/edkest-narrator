@@ -33,9 +33,16 @@ jobs:
         with:
           node-version: '24'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: EDKEST_NO_OPEN=1 zsh Install.command
+      - run: EDKEST_NO_OPEN=1 zsh Install.command native
       - run: |
-          app="desktop/dist/EdKest Narrator-darwin-arm64/EdKest Narrator.app"
+          app="native/dist/EdKest Narrator.app"
+          codesign --verify --deep "$app"
+          test -f "$app/Contents/Resources/native_worker.py"
+          zsh "$app/Contents/Resources/setup.zsh"
+          "$HOME/Library/Application Support/EdKest Narrator/Runtime/bin/python" tests/test_native.py
+      - run: EDKEST_NO_OPEN=1 zsh Install.command electron
+      - run: |
+          app="desktop/dist/EdKest Studio-darwin-arm64/EdKest Studio.app"
           test -f "$app/Contents/Resources/render.py"
           test -f "$app/Contents/Resources/narrator.py"
           codesign --verify --deep "$app"

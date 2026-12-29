@@ -7,13 +7,13 @@ import {fileURLToPath} from 'node:url';
 process.chdir(dirname(fileURLToPath(import.meta.url)));
 const version=JSON.parse(fs.readFileSync('node_modules/electron/package.json')).version;
 const [dir]=await packager({
-  dir:'app',out:'dist',name:'EdKest Narrator',arch:'arm64',platform:'darwin',
+  dir:'app',out:'dist',name:'EdKest Studio',arch:'arm64',platform:'darwin',
   electronVersion:version,appVersion:'0.2.0',buildVersion:'1',appBundleId:'com.edkest.narrator.community',
   overwrite:true,prune:false,asar:true,
   extraResource:['render.py','narrator.py'].map(f=>join(process.cwd(),'..','engine',f)),
   extendInfo:{NSMicrophoneUsageDescription:'Record a voice sample for local narration on this Mac.'}
 });
-const appPath=join(dir,'EdKest Narrator.app');
+const appPath=join(dir,'EdKest Studio.app');
 execFileSync('/usr/bin/codesign',['--force','--deep','--sign','-',appPath],{stdio:'inherit'});
 execFileSync('/usr/bin/codesign',['--verify','--deep',appPath],{stdio:'inherit'});
 console.log(appPath);

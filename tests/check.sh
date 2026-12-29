@@ -7,3 +7,5 @@ node tests/test_projects.cjs
 python engine/cli.py --help > /dev/null
 python tests/test_render.py
 python tests/test_cli.py
+python tests/test_native.py
+python tests/test_adapter.py

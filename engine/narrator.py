@@ -69,6 +69,28 @@ def split_text(t, limit=280):
         t=t[cut+1:]
     return bits+[t]
 
+def paragraphs(path):
+    return [clean(t) for t in re.split(r"\n\s*\n",path.read_text(encoding="utf-8-sig")) if clean(t)]
+
+def chapter(path, last=False):
+    paras=paragraphs(path)
+    if not paras:
+        raise ValueError(f"Empty chapter {path}")
+    # Separate the opening title and byline, and let the last punch line breathe.
+    atoms=[]
+    for i,p in enumerate(paras):
+        for j,s in enumerate(split_text(p)):
+            gap=.20 if j else .42
+            if i==1 and j==0: gap=.70
+            if last and i==len(paras)-1 and j==0: gap=1.15
+            if atoms and gap==.42 and len(atoms[-1][0])<78 and len(s)+len(atoms[-1][0])<240:
+                old,pause=atoms.pop()
+                atoms.append((old+" "+s,pause))
+            else:
+                atoms.append((s,gap))
+    assert " ".join(s for s,_ in atoms)==" ".join(paras)
+    return atoms
+
 class Reader:
     def __init__(self,ref,script):
         self.ref,self.script=ref,script
@@ -95,7 +117,7 @@ class Reader:
         self.model=load_model(str(folder))
         self.params=inspect.signature(self.model.generate).parameters
 
-    def __call__(self,code,text,seed):
+    def __call__(self,code,text,seed,settings=None):
         if self.model is None: self.load()
         self.mx.random.seed(seed)
         options=dict(text=text,ref_audio=str(self.ref),ref_text=self.script)
@@ -103,6 +125,13 @@ class Reader:
         options[key]=LANG[code].lower()
         if "temperature" in self.params: options["temperature"]=.75
         if "max_tokens" in self.params: options["max_tokens"]=max(160, int(len(text)*2.5+90))
+        if settings:
+            accepts_kwargs=any(p.kind==inspect.Parameter.VAR_KEYWORD for p in self.params.values())
+            for key, value in settings.items():
+                if key in self.params or accepts_kwargs:
+                    options[key]=value
+                else:
+                    raise ValueError(f"The installed model does not expose {key}.")
         blocks=[]
         for r in self.model.generate(**options):
             if getattr(r,"sample_rate",RATE)!=RATE:

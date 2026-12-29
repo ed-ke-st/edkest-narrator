@@ -103,7 +103,7 @@ function launch(){
     dialog.showErrorBox('Missing Narrator files','Run Install.command in the source folder on this Mac to set up the Python runtime.');app.quit();return
   }
   for(const p of [local,voices,out])fs.mkdirSync(p,{recursive:true,mode:0o700})
-  win=new BrowserWindow({width:1250,height:840,minWidth:960,minHeight:685,title:'EdKest Narrator',
+  win=new BrowserWindow({width:1250,height:840,minWidth:960,minHeight:685,title:'EdKest Studio',
     backgroundColor:'#f6f5f0',titleBarStyle:'hiddenInset',trafficLightPosition:{x:19,y:23},
     webPreferences:{preload:join(__dirname,'preload.cjs'),spellcheck:false,sandbox:true,contextIsolation:true,nodeIntegration:false}})
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}))

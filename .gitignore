@@ -39,3 +39,10 @@ Projects.json
 *.onnx
 *.txt
 !requirements.txt
+Narrator Library/
+*.icns
+*.m4b
+*.caf
+*.aif
+*.ogg
+*.opus
