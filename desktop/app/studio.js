@@ -1639,7 +1639,9 @@ $('guideFile').onchange=async e=>{
   if(audio.duration>180)throw Error('Use a guide of at most three minutes.')
   const result=await api.singMelody({bytes:wav(audio),bpm:s.bpm,offset:s.offset??0})
   if(song()!==s||JSON.stringify(s)!==snapshot)return problem('Song changed during analysis. Try again.')
-  if(!confirm(`Detected ${result.phrases[0].notes.length} notes. Replace the current melody?`))return
+  const cents=result.tuningCents
+  const tuning=Math.abs(cents)>30 ? ` Guide tuning is about ${Math.abs(cents)} cents ${cents>0?'sharp':'flat'}.` : ''
+  if(!confirm(`Detected ${result.phrases[0].notes.length} notes.${tuning} Replace the current melody?`))return
   s.phrases=result.phrases.map(p=>({id:uid(),voiceClipId:null,notes:p.notes.map(n=>({...n,id:uid()}))}))
   s.fittedLyrics=null
   s.lastNoteSources=null

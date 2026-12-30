@@ -1158,6 +1158,9 @@ final class Store: ObservableObject {
             let alert = NSAlert()
             alert.messageText = "Replace the current melody?"
             alert.informativeText = "Detected \(items.count) notes. You can edit their pitches and timing after importing."
+            if let cents = (event.data["tuningCents"] as? NSNumber)?.intValue, abs(cents) > 30 {
+                alert.informativeText += " Guide tuning is about \(abs(cents)) cents \(cents > 0 ? "sharp" : "flat")."
+            }
             alert.addButton(withTitle: "Replace melody")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }

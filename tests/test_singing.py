@@ -20,6 +20,31 @@ def test_clip_label_lookup():
     assert singing._lookup_clip({"s": "file"}, "z") is None
 
 
+def check_guide_notes(guide):
+    pitches = [57, 59, 62, 62, 64, 61, 58, 60, 65, 63] * 2
+    t = np.arange(n.RATE // 2) / n.RATE
+    rng = np.random.default_rng(9)
+    for name, cents, vibrato in [
+        ("steady", 0, 0), ("vibrato", 0, 50), ("sharp", 45, 20),
+        ("flat", -40, 15), ("legato", 0, 50), ("breathy", 0, 50),
+    ]:
+        midi = np.repeat(pitches, len(t)) + (cents + vibrato * np.sin(2*np.pi*6*np.tile(t, len(pitches)))) / 100
+        phase = np.cumsum(440 * 2**((midi-69)/12)) * (2*np.pi/n.RATE)
+        audio = .2 * np.sin(phase)
+        if name == "breathy":
+            audio += rng.normal(0, .035, len(audio))
+        for i in range(1, len(pitches)):
+            if name != "legato" or pitches[i] == pitches[i-1]:
+                start = i * len(t)
+                audio[start:start+n.RATE//20] *= .12
+        n.write_wav(guide, [audio])
+        result = singing.detect_melody(guide, 120, 0)
+        notes = result["phrases"][0]["notes"]
+        assert [note["midi"] for note in notes] == pitches, (name, notes)
+        assert all(abs(note["beat"] - i) <= .24 for i, note in enumerate(notes)), name
+        assert abs(result["tuningCents"] - cents) <= 8, (name, result["tuningCents"])
+
+
 def test():
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
@@ -105,6 +130,8 @@ def test():
         detected = singing.detect_melody(guide, 120, 0)["phrases"][0]["notes"]
         assert len(detected) == 2 and [x["midi"] for x in detected] == [57, 64], detected
         assert detected[1]["beat"] > detected[0]["beat"] + detected[0]["beats"]
+
+        check_guide_notes(guide)
 
         # Transient negative-autocorrelation prefix regression test
         prefix = 0.005 * np.sin(2 * np.pi * 300 * np.arange(1200) / n.RATE)

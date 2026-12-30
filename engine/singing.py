@@ -207,31 +207,80 @@ def detect_melody(source, bpm, offset):
         audio = n.read_wav(path)
     if len(audio) > 180*n.RATE:
         raise ValueError("Use a guide recording up to three minutes long.")
-    hop, window = n.RATE//50, n.RATE//20
-    frames = []
-    for i in range(0, len(audio)-window+1, hop):
-        estimate = _frame_pitch(audio[i:i+window], n.RATE//500, n.RATE//75)
-        midi = None
+    hop, window = n.RATE // 100, n.RATE // 20
+    frames = np.arange(0, len(audio), hop)
+    pitches = np.full(len(frames), np.nan)
+    levels = np.zeros(len(frames))
+    padded = np.pad(audio, (window // 2, window // 2))
+    for i, start in enumerate(frames):
+        frame = padded[start:start + window]
+        levels[i] = np.linalg.norm(frame)
+        estimate = _frame_pitch(frame, n.RATE // 500, n.RATE // 75)
         if estimate and estimate[0] >= .75:
-            midi = round(69+12*math.log2((n.RATE/estimate[1])/440))
-            if not 40 <= midi <= 81: midi = None
-        frames.append(midi)
+            midi = 69 + 12 * math.log2(n.RATE / estimate[1] / 440)
+            if 39.5 <= midi <= 81.5:
+                pitches[i] = midi
+
+    voiced = np.isfinite(pitches)
+    tuning = 0.0
+    if voiced.any() and len(pitches) >= 17:
+        # Average over a vibrato cycle before wrapping to fractional semitones.
+        # Otherwise a wide oscillation can concentrate near the half-step boundary.
+        windows = np.lib.stride_tricks.sliding_window_view(pitches, 17)
+        steady = windows[np.isfinite(windows).all(axis=1)]
+        steady = steady[np.ptp(steady, axis=1) < 1.5]
+        centers = steady.mean(axis=1) if len(steady) else pitches[voiced]
+        phase = np.exp(2j * np.pi * centers).mean()
+        tuning = np.angle(phase) / (2 * np.pi)
+    path = _guide_note_path(pitches - tuning)
     notes = []
-    start = 0
-    for end in range(1, len(frames)+1):
-        if end < len(frames) and frames[end] == frames[start]: continue
-        pitch = frames[start]
-        if pitch is not None and end-start >= 5:
-            a = max(offset, start*hop/n.RATE)
-            b = min(len(audio)/n.RATE, end*hop/n.RATE)
-            if b-a >= .1:
-                notes.append(dict(beat=(a-offset)*bpm/60, beats=min(12,b-a)*bpm/60, midi=pitch, lyric=""))
-        start = end
+    boundaries = np.flatnonzero(np.diff(path)) + 1
+    for start, end in zip(np.r_[0, boundaries], np.r_[boundaries, len(path)]):
+        pitch = int(path[start])
+        if pitch:
+            for left, right in _guide_repeats(levels, start, end):
+                a = max(offset, left * hop / n.RATE)
+                b = min(len(audio) / n.RATE, right * hop / n.RATE)
+                if b - a >= .1 - 1e-9:
+                    notes.append(dict(beat=(a-offset)*bpm/60, beats=min(12,b-a)*bpm/60, midi=pitch, lyric=""))
     if not notes:
         raise ValueError("No clear melody found. Try a solo guide vocal with steady pitches.")
     if len(notes) > 500:
         raise ValueError("Too many detected notes. Use a shorter or clearer guide.")
-    return {"phrases": [{"notes": notes}]}
+    return {"phrases": [{"notes": notes}], "tuningCents": round(tuning * 100)}
+
+
+def _guide_note_path(pitches):
+    """Minimum-cost pitch sequence with a fixed penalty for changing notes."""
+    states = np.r_[0, 40:82]
+    costs = np.minimum(abs(pitches[:, None] - states), 2)
+    costs[np.isnan(pitches)] = 1.2
+    costs[:, 0] = np.where(np.isnan(pitches), 0, 1.2)
+    previous = np.empty(costs.shape, dtype=np.uint8)
+    for i in range(1, len(costs)):
+        best = costs[i-1].argmin()
+        switch = costs[i-1, best] + 3.5
+        previous[i] = np.where(costs[i-1] > switch, best, np.arange(len(states)))
+        costs[i] += np.minimum(costs[i-1], switch)
+    path = np.empty(len(pitches), dtype=int)
+    state = costs[-1].argmin()
+    for i in range(len(path)-1, -1, -1):
+        path[i] = states[state]
+        if i:
+            state = previous[i, state]
+    return path
+
+
+def _guide_repeats(levels, start, end):
+    """Split at a 6 dB dip with a recovery on both sides."""
+    left = start
+    for i in range(start + 10, end - 9):
+        if i - left < 10 or not levels[i-1] > levels[i] <= levels[i+1]:
+            continue
+        if 2 * levels[i] <= min(levels[i-10:i].max(), levels[i+1:i+11].max()):
+            yield left, i
+            left = i
+    yield left, end
 
 
 def _lyric_dictionaries():
