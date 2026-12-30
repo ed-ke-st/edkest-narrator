@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ['PATH'],
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
     assert shutil.which('claude', path=env['PATH']) == str(mock)
-    for name in ('tools/claude.mjs', 'CLAUDE.md', '.gitignore'):
+    for name in ('tools/claude.mjs', 'tools/agy.mjs', 'CLAUDE.md', '.gitignore'):
         (repo / name).parent.mkdir(exist_ok=True)
         shutil.copy(ROOT / name, repo / name)
     sample = repo / 'native/Sources/Sample.swift'
@@ -68,6 +68,25 @@ with tempfile.TemporaryDirectory() as tmp:
     git('add', '.')
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
         'commit', '-qm', 'Fixture')
+    agy = folder / 'agy'
+    agy.write_text("""#!/usr/bin/env python3
+import sys, os
+from pathlib import Path
+assert Path.cwd().name == 'checkout'
+assert '--mode=plan' in sys.argv and '--sandbox' in sys.argv
+if os.getenv('EDIT'):
+    Path('unexpected').touch()
+print('{"status":"SUCCESS","response":"Mock QA"}')
+""")
+    agy.chmod(0o700)
+    assert shutil.which('agy', path=env['PATH']) == str(agy)
+    def review(edit=''):
+        return subprocess.run(['node', 'tools/agy.mjs', 'review'], cwd=repo,
+                              env=dict(env, EDIT=edit), text=True, capture_output=True, timeout=30)
+    assert review().returncode == 0
+    task = next((repo / '.team').glob('agy-*'))
+    assert (task / 'report.md').read_text() == 'Mock QA'
+    assert not (task / 'checkout').exists()
     invoke('review', 'review')
     invoke('swift-test', 'test')
     invoke('swift-test', 'denied', 'denied')
@@ -79,7 +98,11 @@ with tempfile.TemporaryDirectory() as tmp:
     git('apply', '--check', str(task / 'changes.patch'))
     invoke('review', 'unexpected', 'Unexpected edits')
     assert sample.read_text() == 'let x = 1\n' and not git('status', '--porcelain')
+    assert 'Unexpected edits' in review('yes').stderr
+    assert not (repo / 'unexpected').exists()
+    assert list((repo / '.team').glob('agy-*/checkout/unexpected'))
     sample.write_text('let x = 3\n')
+    assert 'clean checkout' in review().stderr
     invoke('swift-test', 'test', 'Uncommitted inputs')
     assert sample.read_text() == 'let x = 3\n'
     print('Offline team checks passed (mock CLI, permissions, worktrees, patch and dirty inputs).')

@@ -138,6 +138,7 @@ struct RootView: View {
             guard let win = NSApp.keyWindow, win.attachedSheet == nil else { return event }
             if win.firstResponder is NSTextView || win.firstResponder is NSText { return event }
             if mode == .singing {
+                if store.clipSelectionFocused { return event }
                 switch store.activeSingingArea {
                 case .backing: store.toggleBackingPlayback()
                 case .clips: store.toggleClipSequencePlayback()

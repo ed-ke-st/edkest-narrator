@@ -1,6 +1,7 @@
 const {app,BrowserWindow,ipcMain,dialog,shell,systemPreferences,powerSaveBlocker}=require('electron')
 const fs=require('node:fs'),path=require('node:path'),{spawn}=require('node:child_process')
 const {randomUUID}=require('node:crypto'),{createInterface}=require('node:readline')
+const {readPhonePayload}=require('./phone.cjs')
 const {join}=path
 const local=join(app.getPath('appData'),'EdKest Narrator')
 const engine=app.isPackaged?process.resourcesPath:join(__dirname,'..','..','engine')
@@ -222,7 +223,7 @@ function connect(){
     }
     const temp=join(singingRoot,randomUUID()+(m4a?'.m4a':'.wav'))
     fs.writeFileSync(temp,bytes,{flag:'wx',mode:0o600})
-    try{return await runPythonJson(['--melody'],{source:temp,bpm:request.bpm,offset:request.offset})}
+    try{return await runPythonJson(['--melody'],{source:temp,bpm:request.bpm,offset:request.offset,beatGrid:request.beatGrid})}
     finally{fs.unlinkSync(temp)}
   })
   invoke('singRegions',async bytes=>{
@@ -265,8 +266,26 @@ function connect(){
     finally{fs.unlinkSync(temp)}
   })
   invoke('singLyrics',request=>runPythonJson(['--lyrics'],request))
+  invoke('singCompose',request=>{
+    const file=request?.backingFile
+    if(typeof file!=='string'||!/^[a-z0-9-]{1,60}\.(wav|mp3|m4a|aac|flac|aiff|ogg)$/.test(file))throw Error('Import a backing track first.')
+    return runPythonJson(['--compose'],{...request,backing:join(singBacking,file)})
+  })
+  invoke('singMelodyPreview',async request=>{
+    const file=request?.backingFile
+    if(typeof file!=='string'||!/^[a-z0-9-]{1,60}\.(wav|mp3|m4a|aac|flac|aiff|ogg)$/.test(file))throw Error('Import a backing track first.')
+    fs.mkdirSync(singingRoot,{recursive:true,mode:0o700})
+    const tempOut=join(singingRoot,randomUUID()+'-melody-preview.wav')
+    try{
+      await runPythonJson(['--melody-preview'],{...request,backing:join(singBacking,file),output:tempOut})
+      return fs.readFileSync(tempOut)
+    }finally{
+      try{if(fs.existsSync(tempOut))fs.unlinkSync(tempOut)}catch{}
+    }
+  })
+  invoke('singReadPhone',payload=>readPhonePayload(payload||{}))
   invoke('singTiming',request=>{
-    if(request.matchBacking){
+    if(request.matchBacking||request.gridOnly){
       const file=request.backingFile
       if(typeof file!=='string'||!/^[a-z0-9-]{1,60}\.(wav|mp3|m4a|aac|flac|aiff|ogg)$/.test(file))throw Error('Invalid backing file')
       request.backing=join(singBacking,file)
@@ -293,10 +312,10 @@ function connect(){
     if(!validId(id))throw Error('Invalid clip ID')
     return fs.readFileSync(join(singClips,id+'.wav'))
   })
-  invoke('singDeleteClip',id=>{
+  invoke('singDeleteClip',async id=>{
     if(!validId(id))throw Error('Invalid clip ID')
     const target=join(singClips,id+'.wav')
-    if(fs.existsSync(target))fs.unlinkSync(target)
+    if(fs.existsSync(target))await shell.trashItem(target)
   })
   invoke('singSaveBacking',({bytes,ext})=>{
     const cleanExt=String(ext||'wav').toLowerCase().replace(/[^a-z0-9]/g,'')

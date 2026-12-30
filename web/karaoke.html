@@ -221,6 +221,13 @@ if (typeof document !== "undefined") {
     await ac.resume()
     if (!stream || !stream.active) stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
   }
+  // Taps while the browser is still asking for the microphone are ignored, so it's only opened once.
+  let opening = false
+  async function micReady() {
+    if (opening) return false
+    opening = true
+    try { await openMic(); return true } catch (e) { micProblem(e); return false } finally { opening = false }
+  }
   function record() {
     chunks = []
     const source = ac.createMediaStreamSource(stream), mute = ac.createGain()
@@ -250,9 +257,9 @@ if (typeof document !== "undefined") {
   }
 
   async function run() {
+    if (!(await micReady())) return
     const mine = ++token
     const stopped = () => mine !== token
-    try { await openMic() } catch (e) { return micProblem(e) }
     running = true
     let misses = 0, silent = 0
     const skipped = new Set()
@@ -314,17 +321,27 @@ if (typeof document !== "undefined") {
       return show()
     }
     if (!$("text").value.trim()) return say("Type the words you're going to read first.")
-    try { await openMic() } catch (e) { return micProblem(e) }
+    if (!(await micReady())) return
     finishReading = record(); reading = true
     readTimer = setTimeout(toggleReading, 30000)
     $("read").textContent = "Stop reading"; say("Recording. Read it now."); show()
   }
 
+  // The sample rate can change between visits, for example with Bluetooth headphones. One file has one rate.
+  async function atRate(take, rate) {
+    if (take.rate === rate) return take
+    const offline = new OfflineAudioContext(1, Math.ceil(take.pcm.length * rate / take.rate), rate)
+    const buffer = offline.createBuffer(1, take.pcm.length, take.rate), source = offline.createBufferSource()
+    buffer.copyToChannel(Float32Array.from(take.pcm, v => v / 32767), 0)
+    source.buffer = buffer; source.connect(offline.destination); source.start()
+    return { ...take, rate, pcm: pcm16((await offline.startRendering()).getChannelData(0)) }
+  }
   async function save() {
-    const rate = takes[0].rate, usable = takes.filter(t => t.rate === rate)
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")
-    const data = new Blob([zipOne(`karaoke-${stamp}.wav`, buildWav(usable, rate))]), filename = `karaoke-${stamp}.zip`
+    const filename = `karaoke-${stamp}.zip`
     try {
+      const rate = Math.max(...takes.map(t => t.rate)), usable = await Promise.all(takes.map(t => atRate(t, rate)))
+      const data = new Blob([zipOne(`karaoke-${stamp}.wav`, buildWav(usable, rate))])
       const downloads = await window.claude?.use?.("downloads")
       if (downloads) await downloads.save({ filename, data })
       else if (window.claude) throw new Error("no downloads")

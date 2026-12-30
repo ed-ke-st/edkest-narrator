@@ -1,4 +1,4 @@
-# Singing workspace & prototype
+# Singing workspace
 
 Both desktop apps include a **Singing** tab alongside **Narration**, backed by `engine/singing.py`. It fits supplied vocal syllable clips to a timed melody and mixes them with a backing track, with draggable start/end waveform trimmers for clips and backing audio, plus visual phrase/note editing and JSON import/export.
 
@@ -6,16 +6,36 @@ Both desktop apps include a **Singing** tab alongside **Narration**, backed by `
 
 1. Choose a narration sample with its exact transcript or a syllable clip as your default singer. You can override the singer for each phrase. A longer, clean narration sample gives the model more information about the voice.
 2. Import a backing track. The app estimates BPM and beat zero when it finds a steady pulse. Check the result against the track, especially if it has a pickup, a changing tempo or a half-time feel.
-3. Enter lyrics, one phrase per line. The app suggests spelling divisions for English and Russian words and fits each piece to one note. These are approximate and may not match pronunciation. Review and edit the notes, or insert hyphens in a word to specify your own divisions. **Fit lyrics to notes** keeps the existing notes in order, adds one-beat notes as needed and removes unused notes. **Render mix** fits new text automatically.
+3. Enter lyrics, one phrase per line. The app suggests spelling divisions for English and Russian words and fits each piece to one note. These are approximate and may not match pronunciation. Review and edit the notes, or insert hyphens in a word to specify your own divisions. **Fit lyrics to notes** keeps the existing notes in order, adds one-beat notes as needed and removes unused notes. **Render mix** can fit pending lyrics for a single empty phrase. For multi-phrase songs, review the target and fit the words before rendering.
 4. Adjust pitch, timing and singer in the note editor. Without an existing melody, new notes use the suggested or starting pitch. For fitted lines of 2–24 syllables up to 250 characters, the model tries the whole line locally. The engine estimates boundaries using quiet points and falls back to individual pieces for uncertain splits or edited labels. Mixed-language lines may need separate phrases. Exact matching clips take precedence. Drag notes in the piano roll vertically by semitones or horizontally in quarter beats. The waveform follows the backing trim and tempo. Use the note fields for precise lengths. The first render of new words can take time. Later renders reuse cached audio.
 
-5. After changing lyrics, tempo or the track trim, choose **Fit timing** before **Render mix**. This applies pending lyrics first. It places overlapping notes in sequence, limits each note to 0.1–12 seconds and shortens rests and notes if needed. It keeps existing pitches and phrase singers. If there is less than 0.1 second per note after beat zero, extend the trim, move beat zero earlier or shorten the lyrics.
+5. After changing lyrics, tempo or the track trim, check the timing before **Render mix**. Use **Timing tools → Fix overlaps** for the whole song or **Fit timing** on a single phrase. It places overlapping notes in sequence, limits each note to 0.1–12 seconds and shortens rests and notes if needed. It keeps existing pitches and phrase singers. If there is less than 0.1 second per note after beat zero, extend the trim, move beat zero earlier or shorten the lyrics.
 
 Score JSON refers to local singers by ID. Import on the same installation to reuse them. Check singer assignments on another machine or in another client. The file does not include voice audio.
 
 The app suggests trim boundaries and a pitch when it finds a clear voiced sound. It flags peaks near full scale as possible clipping. Use the trim button to apply the suggestion, or adjust the markers manually. Backing timing is recalculated relative to the suggested trim when you apply it.
 
-## Optimal outcome tips
+## Create or import a melody
+
+- **Create melody** analyzes the backing and drafts a tune for the lyrics. Use **Preview tune** to hear a synthesized tone over the track. Edit the key or chords, then apply the changes. **Try another** varies the tune and retains edited notes when their syllable positions still match.
+- **Timing tools → Melody from a sung guide…** imports a solo vocal up to three minutes long. Align its start with the trimmed backing. The detector smooths vibrato, estimates overall tuning and looks for volume dips between repeated pitches. The confirmation shows the note count and reports tuning offsets above 30 cents. Review the roll before fitting words. A continuous repeated pitch may appear as one note.
+- **Narrator → Timing tools → Hum the melody…** plays a four-click count-in and the backing while recording. Wear headphones, press **Start**, then **Use this take**. Check the detected notes before replacing the melody. Cancel to keep the current melody. Audio device latency can affect alignment.
+
+## Beat grid and tempo
+
+Use **Update tempo…** to analyze the current trim and preview a new tempo for an older song. Accepting it changes the timing of existing notes. **Half time** and **Double time** adjust the pulse. **Undo tempo** restores the previous timing during the current session. Entering a BPM manually switches to a fixed grid.
+
+The roll, guide import, preview and render use the saved beat times. Beat zero is measured from the trim start. Check the first beat and the end of the song by ear. A steady pulse can be easier to detect than the first beat of a bar.
+
+## Recording and importing clips
+
+Open **Record a voice → Karaoke**, choose a singer and a pack, and use headphones. **Start karaoke** plays reference pitches and saves accepted takes to the singer’s clip group. **Stop** ends the run. Review saved clips before rendering.
+
+For a phone session, open the [recorder page](../web/karaoke.html) in a browser with microphone access over HTTPS. Save the ZIP and transfer it to your Mac. Choose **Import from phone…** in Karaoke and select the ZIP or the recorder’s WAV with embedded take information. Select the destination singer before importing. A reading can supply a missing voice sample. An existing sample takes priority. Check the import count and audition the clips.
+
+Use **Select** in the sidebar to choose several clips. Command-click toggles individual clips, Shift-click selects a range and **Select group** selects a singer’s clips. Use **Assign** to move them to another singer or Unassigned. Choose the trash button and confirm the count to move the selected clips to the Trash. Lyrics and notes stay in the song.
+
+## Recording tips
 
 - **Syllable clips:** Use one clean, isolated syllable per clip (aim for 0.3–1.2 seconds) with a clear, steady vowel and minimal vibrato.
 - **Trimming:** Drag the orange start and end markers tightly around the syllable to remove silence, mouth clicks, and breaths.
@@ -61,7 +81,7 @@ py="$HOME/Library/Application Support/EdKest Narrator/Runtime/bin/python"
 
 The command writes a mono `Vocal.wav` and a stereo `Mix.wav` at 24 kHz. Both cover the (optionally trimmed) backing track. Choose a new folder for each take. Additional modes: `--stdin` (JSON `{score, backing, output, baseDir?}` on stdin) and `--export` (JSON `{source, dest, title?, author?}` on stdin).
 
-The current engine accepts one vocal line at a time, with notes of 0.1–12 seconds, MIDI 40–81 and a constant tempo of 30–300 BPM. Import guide melody detects a solo guide vocal and creates editable notes. Align the guide with the backing track, set BPM and beat zero first, then fit lyrics to the detected notes. Detection is approximate and works best with clear, sustained pitches. Repeated notes at the same pitch may merge. The guide replaces the current melody after confirmation. Overlapping vocal parts remain future work. Text rendering uses the cached Qwen3-TTS model for English and Russian pronunciation. It does not download weights.
+The engine accepts one vocal line at a time, with notes of 0.1–12 seconds and MIDI pitches 40–81. Set `bpm` between 30 and 300 and `offset` in seconds from the trimmed start. An optional `beatGrid` array contains increasing times in seconds relative to beat zero, starting at zero. For example, `[0, 0.48, 1.01]` places beats 0, 1 and 2 at those times. Without a grid the engine uses the BPM. Text rendering uses the cached Qwen3-TTS model for English and Russian pronunciation.
 
 ### Transcript suggestions
 
@@ -98,16 +118,16 @@ CLI mode: `singing.py --refine-seedvc` accepts a JSON object on stdin with `sour
 
 - **Active focus area:** Clicking inside **Syllable clips**, **Backing track**, or **Phrases & melody** highlights that area with a strong orange border (no extra shadow). Clicking outside an active text input unfocuses it.
 - **Singer-grouped syllable clips:** Default and per-phrase singer pickers show only **Voices**. Syllable clips are grouped under collapsible Singer sections (plus **Unassigned**), so clips assigned to a Singer are reused automatically across songs and phrases. Drag clips by their grip handle to reorder them or drop onto another Singer header to reassign them. Clip lookup is case-insensitive (`do` matches `Do`).
-- **Targeted lyrics & per-phrase timing:** When a song has multiple phrases, use the **Lyrics** target picker (`All phrases`, `Phrase 1`, `Phrase 2`, …) so **Fit lyrics to notes** never overwrites earlier phrases. Each phrase card has its own **Fit timing** button (fitting only between neighboring phrases), while **Repair timing** resolves overlaps and overflow across the song. It leaves valid timing alone.
+- **Targeted lyrics & per-phrase timing:** When a song has multiple phrases, use the **Lyrics** target picker (`All phrases`, `Phrase 1`, `Phrase 2`, …) to limit **Fit lyrics to notes** to the chosen phrase. Each phrase card has its own **Fit timing** button (fitting only between neighboring phrases), while **Fix overlaps** resolves overlaps and overflow across the song. It leaves valid timing alone.
 - **Collapsible & draggable phrases and syllables:** Collapse phrases to keep longer songs tidy, drag phrase cards by their grip handle to reorder (automatically reflowing beats with a 0.5-beat gap), and drag syllable note rows to reorder within a phrase or move between phrases.
-- **Spacebar playback:** When no text field, dialog, or focused button is active, pressing **Space** toggles playback for the active area (sequential clip playback for **Syllable clips**, trimmed backing preview for **Backing track**, or playhead-synced mix/backing preview for **Phrases & melody**).
+- **Spacebar playback:** When keyboard focus is outside text fields, dialogs and clip selection controls, pressing **Space** toggles playback for the active area (sequential clip playback for **Syllable clips**, trimmed backing preview for **Backing track**, or playhead-synced mix/backing preview for **Phrases & melody**).
 - **Syllable clip transport:** **Previous**, **Play/Pause**, and **Next** buttons sit above the clip list and support sequential playback across clips.
 - **Piano roll pinch-to-zoom & pill highlight:** Use a trackpad pinch gesture (or `−` / `%` / `+` buttons) to zoom continuously from 50% to 250%. The currently playing note pill highlights as the playhead crosses it, and a **Mix outdated** notice appears after edits until you re-render.
 - **Word-aware alignment:** When reusing a multi-word phrase recording or phrase TTS output, the engine now aligns word boundaries before splitting multi-syllable words via phonetic DP and uses a 10 ms RMS envelope trim in `sing_syllable` so stray clicks do not shift syllables late relative to their pills.
 
 ### Guided syllable recording (do–re–mi & auto-cleanup)
 
-Click **Guided pack (do–re–mi)** under **Syllable clips** to walk through:
+Choose **Record a voice** under **Syllable clips** to practice a pack. Common choices include
 
 - **Solfege (do–ti):** `do`, `re`, `mi`, `fa`, `so`, `la`, `ti` with optional reference pitch playback (`C4`–`B4`).
 - **Core vowels:** `ah`, `eh`, `ee`, `oh`, `oo`, `la`, `na`, `mm`.
@@ -123,7 +143,7 @@ Each recording is automatically cleaned via `clean_clip` (`singing.py --clean-cl
 
 ## First timing pass
 
-Fit the lyrics first. Place the first note near the intended entrance, then choose **Match backing**. Review the tempo and vocal range before applying. This replaces manual rests and durations across the trimmed track, keeping pitches and singers. The engine tracks changes in the pulse, groups lines near four-beat boundaries, and leaves room to breathe. It assumes the lyrics fill the remaining backing. For an instrumental break, unusual meter or a particular tune, use a guide melody or adjust the notes manually.
+Fit the lyrics first. Place the first note near the intended entrance, then choose **Spread over backing**. Review the tempo and vocal range before applying. This replaces manual rests and durations across the trimmed track, keeping pitches and singers. The engine tracks changes in the pulse, groups lines near four-beat boundaries, and leaves room to breathe. It assumes the lyrics fill the remaining backing. For an instrumental break, unusual meter or a particular tune, use a guide melody or adjust the notes manually.
 
 ## Singing from a reading
 
@@ -133,12 +153,12 @@ Choose a Narration voice with a clean reading and accurate transcript. Enable **
 
 New backing imports can suggest quiet opening and closing bars and a quieter break. For an existing backing, click **Suggest** with an empty list. These are estimates based on relative loudness in four-beat groups. Review the orange shading, edit start and end in seconds from the original file, or use **Add at playhead**. Clear removes the whole list. Trimming keeps the marks anchored to the source recording.
 
-Apply **Match backing** to redistribute the notes around those regions, then render again. Only whole beats outside the marked areas are used, so gaps can extend slightly beyond the marks. Manual edits and Repair timing can still place notes in those areas.
+Apply **Spread over backing** to redistribute the notes around those regions, then render again. Only whole beats outside the marked areas are used, so gaps can extend slightly beyond the marks. Manual edits and Fix overlaps can still place notes in those areas.
 
 ## Singer profile
 
 1. Select an existing Narration voice with a clear spoken reading and its accurate transcript. To create a new voice, one possible reading is “Early this morning, a cool breeze shook the leaves. We walked slowly past the old stone bridge and watched the river turn gold.”
-2. Open **Guided pack (do–re–mi)** and select **Singer profile** and that voice. Sing ah, eh, ee, oh and oo at a comfortable steady pitch for one to two seconds each. Each take needs at least half a second of continuous detected voicing. The check cannot verify which vowel you sang.
+2. Open **Record a voice** and select **Singer profile** and that voice. Sing ah, eh, ee, oh and oo at a comfortable steady pitch for one to two seconds each. Each take needs at least half a second of continuous detected voicing. The check cannot verify which vowel you sang.
 3. Choose that singer in the song. Enable **Prefer whole phrases** for connected speech and **Use sung vowels** to blend the profile into long generated vowels. Render again. Compare with the latter option off.
 
 The five recordings are ordinary singer clips labeled sustain-ah through sustain-oo. Keep these labels. The last matching profile clip in the singer list wins. The renderer compares broad frequency bands and blends a similar sample into the middle of a stretched vowel. Short notes, direct recordings and isolated lyric clips bypass the blend. The spoken reading still supplies pronunciation. This process does not train a model.

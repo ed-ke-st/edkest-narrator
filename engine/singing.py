@@ -101,7 +101,7 @@ def analyze_audio(audio, kind):
         trimmed = audio[round(start*n.RATE):round(end*n.RATE)]
         try:
             bpm, grid = backing_grid(trimmed)
-            result.update(bpm=bpm, offset=round(float(grid[0]), 3),
+            result.update(bpm=bpm, offset=round(float(grid[0]), 3), beatGrid=(grid-grid[0]).tolist(),
                           instrumentals=[[a+start, b+start] for a,b in suggest_instrumentals(trimmed, grid)])
         except ValueError:
             result.update(estimate_tempo(trimmed))
@@ -196,7 +196,7 @@ def suggest_transcript(source):
     return {"text": text}
 
 
-def detect_melody(source, bpm, offset):
+def detect_melody(source, bpm, offset, beat_grid=None):
     """Estimate monophonic guide pitches and durations on the backing timeline."""
     bpm, offset = float(bpm), float(offset)
     if not 30 <= bpm <= 300 or not math.isfinite(offset) or offset < 0:
@@ -208,6 +208,7 @@ def detect_melody(source, bpm, offset):
         audio = n.read_wav(path)
     if len(audio) > 180*n.RATE:
         raise ValueError("Use a guide recording up to three minutes long.")
+    timeline = BeatTimeline(dict(bpm=bpm, beatGrid=beat_grid or []))
     hop, window = n.RATE // 100, n.RATE // 20
     frames = np.arange(0, len(audio), hop)
     pitches = np.full(len(frames), np.nan)
@@ -243,7 +244,8 @@ def detect_melody(source, bpm, offset):
                 a = max(offset, left * hop / n.RATE)
                 b = min(len(audio) / n.RATE, right * hop / n.RATE)
                 if b - a >= .1 - 1e-9:
-                    notes.append(dict(beat=(a-offset)*bpm/60, beats=min(12,b-a)*bpm/60, midi=pitch, lyric=""))
+                    beat = timeline.beat(a-offset)
+                    notes.append(dict(beat=beat, beats=timeline.beat(min(a+12,b)-offset)-beat, midi=pitch, lyric=""))
     if not notes:
         raise ValueError("No clear melody found. Try a solo guide vocal with steady pitches.")
     if len(notes) > 500:
@@ -857,13 +859,37 @@ def vocal_windows(score, grid, first):
     return [grid[a:b+1] for a, b in edges.reshape(-1, 2)]
 
 
+class BeatTimeline:
+    """Map fractional beats to seconds relative to beat zero, including beyond the grid."""
+
+    def __init__(self, score):
+        self.period = 60 / float(score["bpm"])
+        self.grid = np.asarray(score.get("beatGrid", []), dtype=float)
+        if self.grid.ndim != 1 or (self.grid.size and (
+                self.grid.size < 2 or self.grid[0] != 0 or
+                not np.isfinite(self.grid).all() or np.any(np.diff(self.grid) <= 0))):
+            raise ValueError("Beat times must start at zero and increase.")
+
+    def seconds(self, beat):
+        if not self.grid.size:
+            return beat * self.period
+        index = max(0, min(math.floor(beat), len(self.grid)-2))
+        return float(self.grid[index] + (beat-index) * (self.grid[index+1]-self.grid[index]))
+
+    def beat(self, seconds):
+        if not self.grid.size:
+            return seconds / self.period
+        index = max(0, min(np.searchsorted(self.grid, seconds)-1, len(self.grid)-2))
+        return float(index + (seconds-self.grid[index]) / (self.grid[index+1]-self.grid[index]))
+
+
 def match_backing(score, audio):
     """Place lines near four-beat boundaries, retaining the requested lead-in."""
     bpm, grid = backing_grid(audio)
     phrases = [p for p in score["phrases"] if p["notes"]]
     if not phrases or len(grid) < 2:
         raise ValueError("Add lyrics and allow more backing time.")
-    lead = float(score.get("offset", 0)) + float(phrases[0]["notes"][0]["beat"]) * 60 / float(score["bpm"])
+    lead = float(score.get("offset", 0)) + BeatTimeline(score).seconds(float(phrases[0]["notes"][0]["beat"]))
     first = int(np.argmin(abs(grid - lead)))
     windows = vocal_windows(score, grid, first)
     notes = [note for phrase in phrases for note in phrase["notes"]]
@@ -876,6 +902,8 @@ def match_backing(score, audio):
     spans = np.cumsum([len(w)-1 for w in windows])
     left = 0
     origin = float(grid[0])
+    beat_grid = (grid-origin).tolist()
+    timeline = BeatTimeline(dict(bpm=bpm, beatGrid=beat_grid))
     for i, window in enumerate(windows):
         target = len(notes)*spans[i]/spans[-1]
         nearest = int(boundaries[np.argmin(abs(boundaries-target))])
@@ -885,15 +913,15 @@ def match_backing(score, audio):
         groups = [dict(notes=notes[a:b]) for a,b in zip(cuts, cuts[1:])]
         if len(groups) >= len(window):
             groups = [dict(notes=notes[left:right])]
-        _fit_window(groups, window, bpm, origin)
+        _fit_window(groups, window, timeline, origin)
         left = right
     last = notes[-1]
-    finish = origin + (last["beat"] + last["beats"]) * 60 / bpm
-    return dict(phrases=score["phrases"], bpm=bpm, offset=origin,
+    finish = origin + timeline.seconds(last["beat"] + last["beats"])
+    return dict(phrases=score["phrases"], bpm=bpm, offset=origin, beatGrid=beat_grid,
                 entrance=round(float(windows[0][0]), 2), finish=round(float(finish), 2))
 
 
-def _fit_window(phrases, grid, bpm, origin):
+def _fit_window(phrases, grid, timeline, origin):
     first = 0
     span = len(grid)-1
     counts = np.array([len(p["notes"]) for p in phrases])
@@ -919,7 +947,8 @@ def _fit_window(phrases, grid, bpm, origin):
         for note, start, end in zip(notes, stamps, stamps[1:]):
             if end-start < .101:
                 raise ValueError("Lyrics are too dense for this backing. Try fewer syllables.")
-            note.update(beat=float((start-origin)*bpm/60), beats=float(min(12, end-start)*bpm/60))
+            beat = timeline.beat(start-origin)
+            note.update(beat=beat, beats=timeline.beat(min(start+12, end)-origin)-beat)
 
 
 def fit_timing(score):
@@ -929,12 +958,15 @@ def fit_timing(score):
     seconds = float(score["seconds"])
     if not 30 <= bpm <= 300 or not 0 <= offset < seconds or not math.isfinite(seconds):
         raise ValueError("Set BPM to 30–300 and place beat zero inside the trimmed track.")
-    if score.get("matchBacking"):
+    if score.get("gridOnly") or score.get("matchBacking"):
         start = float(score.get("backingStart", 0))
         with tempfile.TemporaryDirectory() as work:
             wav = Path(work) / "grid.wav"
             decode(score["backing"], wav, 1, start, start + seconds)
             audio = n.read_wav(wav)[:round(seconds*n.RATE)]
+            if score.get("gridOnly"):
+                bpm, grid = backing_grid(audio)
+                return dict(bpm=bpm, offset=float(grid[0]), beatGrid=(grid-grid[0]).tolist())
             if score.get("suggestOnly"):
                 _, grid = backing_grid(audio)
                 return {"instrumentals": [[a+start, b+start] for a,b in suggest_instrumentals(audio, grid)]}
@@ -943,7 +975,19 @@ def fit_timing(score):
                 result["phrases"] = [{"notes": [dict(beat=x["beat"], beats=x["beats"]) for x in p["notes"]]}
                                      for p in result["phrases"]]
             return result
-    scale = n.RATE * 60 / bpm
+    timeline = BeatTimeline(score)
+    if "tempoFactor" in score:
+        factor = score["tempoFactor"]
+        if factor not in (.5, 2) or not 30 <= bpm * factor <= 300:
+            raise ValueError("The adjusted tempo must be between 30 and 300 BPM.")
+        grid = timeline.grid
+        if grid.size and factor == .5:
+            grid = grid[::2]
+            if len(grid) < 2:
+                grid = np.array([0, timeline.seconds(2)])
+        elif grid.size:
+            grid = np.interp(np.arange(2*len(grid)-1)/2, np.arange(len(grid)), grid)
+        return dict(bpm=bpm*factor, offset=offset, beatGrid=grid.tolist())
     available = round(seconds * n.RATE) - round(offset * n.RATE)
     minimum = n.RATE // 10
     phrases = score["phrases"]
@@ -955,11 +999,11 @@ def fit_timing(score):
         min_cursor = 0
         if phrase_index > 0 and phrases[phrase_index - 1]["notes"]:
             prev_last = phrases[phrase_index - 1]["notes"][-1]
-            min_cursor = max(0, round((float(prev_last["beat"]) + float(prev_last["beats"])) * scale))
+            min_cursor = max(0, round(timeline.seconds(float(prev_last["beat"]) + float(prev_last["beats"])) * n.RATE))
         max_cursor = available
         if phrase_index + 1 < len(phrases) and phrases[phrase_index + 1]["notes"]:
             next_first = phrases[phrase_index + 1]["notes"][0]
-            max_cursor = min(available, round(float(next_first["beat"]) * scale))
+            max_cursor = min(available, round(timeline.seconds(float(next_first["beat"])) * n.RATE))
         span = max_cursor - min_cursor
         if not notes or span < minimum * len(notes):
             if phrase_index + 1 < len(phrases):
@@ -971,48 +1015,39 @@ def fit_timing(score):
                 f"Allow at least {len(notes)*.1:.2f} s after beat zero. "
                 "Extend the trim or shorten the lyrics."
             )
-        lengths, rests = [], []
-        cursor = min_cursor
-        for note in notes:
-            rest = max(0, round(float(note["beat"]) * scale) - cursor)
-            length = max(minimum, min(12 * n.RATE, round(float(note["beats"]) * scale)))
-            rests.append(rest)
-            lengths.append(length)
-            cursor += rest + length
-        if cursor > max_cursor:
-            slack = span - minimum * len(notes)
-            used_slack = max(1, cursor - min_cursor - minimum * len(notes))
-            factor = slack / used_slack
-            lengths = [minimum + int((value - minimum) * factor) for value in lengths]
-            rests = [int(value * factor) for value in rests]
-        cursor = min_cursor
-        for note, rest, length in zip(notes, rests, lengths):
-            cursor += rest
-            note.update(beat=cursor / scale, beats=length / scale)
-            cursor += length
+        _repair_notes(notes, timeline, min_cursor, max_cursor)
         return {"phrases": phrases}
     notes = [note for phrase in phrases for note in phrase["notes"]]
     if not notes or available < minimum * len(notes):
         raise ValueError(f"Allow at least {len(notes)*.1:.2f} s after beat zero. Extend the trim or shorten the lyrics.")
+    _repair_notes(notes, timeline, 0, available)
+    return {"phrases": phrases}
+
+
+def _repair_notes(notes, timeline, start, end):
+    minimum = n.RATE // 10
     lengths, rests = [], []
-    cursor = 0
+    cursor = start
     for note in notes:
-        rest = max(0, round(float(note["beat"]) * scale) - cursor)
-        length = max(minimum, min(12*n.RATE, round(float(note["beats"]) * scale)))
+        beat = float(note["beat"])
+        onset = timeline.seconds(beat)
+        duration = timeline.seconds(beat + float(note["beats"])) - onset
+        rest = max(0, round(onset * n.RATE) - cursor)
+        length = max(minimum, min(12*n.RATE, round(duration * n.RATE)))
         rests.append(rest)
         lengths.append(length)
         cursor += rest + length
-    if cursor > available:
-        slack = available - minimum * len(notes)
-        factor = slack / (cursor - minimum * len(notes))
+    if cursor > end:
+        required = minimum * len(notes)
+        factor = (end - start - required) / (cursor - start - required)
         lengths = [minimum + int((value-minimum)*factor) for value in lengths]
         rests = [int(value*factor) for value in rests]
-    cursor = 0
+    cursor = start
     for note, rest, length in zip(notes, rests, lengths):
         cursor += rest
-        note.update(beat=cursor/scale, beats=length/scale)
+        beat = timeline.beat(cursor / n.RATE)
         cursor += length
-    return {"phrases": phrases}
+        note.update(beat=beat, beats=timeline.beat(cursor / n.RATE)-beat)
 
 
 def schedule(score, length):
@@ -1020,7 +1055,7 @@ def schedule(score, length):
     offset = float(score.get("offset", 0))
     if not 30 <= bpm <= 300 or not math.isfinite(offset):
         raise ValueError("Use a tempo of 30–300 BPM and a finite offset.")
-    scale = n.RATE * 60 / bpm
+    timeline = BeatTimeline(score)
     previous = 0
     for p, phrase in enumerate(score["phrases"], 1):
         voice = phrase.get("voice", score["defaultVoice"])
@@ -1031,8 +1066,8 @@ def schedule(score, length):
                 raise ValueError("Use finite beat positions and MIDI pitches from 40 to 81.")
             if not isinstance(note["lyric"], str) or not note["lyric"].strip():
                 raise ValueError("Each note needs a syllable.")
-            start = round(offset * n.RATE + beat * scale)
-            end = round(offset * n.RATE + (beat + duration) * scale)
+            start = round((offset + timeline.seconds(beat)) * n.RATE)
+            end = round((offset + timeline.seconds(beat + duration)) * n.RATE)
             label = f'Phrase {p}, note {i} “{note["lyric"]}”'
             if start < 0:
                 raise ValueError(f"{label} starts before the track. Move beat zero or use Fit timing.")
@@ -2090,7 +2125,7 @@ if __name__ == "__main__":
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGTERM, _handle_term)
-    if sys.argv[1:] in (["--analyze"], ["--lyrics"], ["--timing"], ["--melody"], ["--transcript"], ["--clip-regions"], ["--align-regions"], ["--clean-clip"]):
+    if sys.argv[1:] in (["--analyze"], ["--lyrics"], ["--timing"], ["--melody"], ["--transcript"], ["--clip-regions"], ["--align-regions"], ["--clean-clip"], ["--compose"], ["--melody-preview"]):
         try:
             payload = json.load(sys.stdin)
             if sys.argv[1] == "--analyze":
@@ -2104,9 +2139,15 @@ if __name__ == "__main__":
             elif sys.argv[1] == "--transcript":
                 result = suggest_transcript(payload["source"])
             elif sys.argv[1] == "--melody":
-                result = detect_melody(payload["source"], payload["bpm"], payload.get("offset", 0))
+                result = detect_melody(payload["source"], payload["bpm"], payload.get("offset", 0), payload.get("beatGrid"))
             elif sys.argv[1] == "--timing":
                 result = fit_timing(payload)
+            elif sys.argv[1] == "--compose":
+                import melody
+                result = melody.compose_melody(payload)
+            elif sys.argv[1] == "--melody-preview":
+                import melody
+                result = melody.render_melody_preview(payload)
             else:
                 result = fit_lyrics(payload["text"], payload["phrases"], payload.get("midi", 60))
             print(json.dumps(result, ensure_ascii=False), flush=True)

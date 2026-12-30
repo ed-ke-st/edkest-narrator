@@ -16,8 +16,9 @@ let clipStream,clipRecorder,clipContext,clipFrame
 let backingDecoded=null,backingTrimmer=null,backingSerial=0
 const ROLL_ZOOMS=[32,48,64,96,128,160]
 let rollBeatWidth=64,rollCursor=0,rollPlayRAF=null,rollPlayMode=null
+const {livePitch,pitchOffset,gradeTake,holdText,encodeMonoWav,songHasWords,computeSongStepState,missingSongSyllables}=window.KaraokeTools
 let activeSingingArea='melody',selectedClipIdx=0,clipSeqPlaying=false
-const collapsedClipGroups=new Set(),collapsedPhrases=new Set()
+const collapsedClipGroups=new Set(),expandedPhrases=new Set()
 let lyricsTargetPhrase='all'
 const clipAudio=new Audio()
 const songMixFingerprints=new Map()
@@ -29,12 +30,14 @@ const texts=()=>project().scripts[project().lang]
 const sample=()=>data.voices.find(x=>x.id===project().voice)
 const assignments=()=>project().assignments?.[project().lang]||[]
 const READING_PROMPTS=[
+  'The beautiful voice of a young boy rose through the cold evening air, and she thought we should measure each joyful phrase. Bring your thick yellow scarf, choose five fresh oranges, and sing how far the river goes.',
+  'Широкая южная ночь окутала город, и мы тихо пели о счастье, весне и любви. Жёлтые фонари цветут вдоль реки, а мальчик играет на флейте и ждёт друзей.',
   'When I opened the window this morning, someone was playing guitar in the courtyard. I put the kettle on and stayed to listen for a while.',
   'Сегодня утром я открыл окно и услышал, как во дворе кто-то играет на гитаре. Я поставил чайник и решил послушать ещё немного.',
   ''
 ]
 const NEW_SINGER_VALUE='__new__'
-let clipCaptureMode='syllables',guidedCaptureMode='syllables'
+let clipCaptureMode='syllables',guidedCaptureMode='karaoke'
 let guidedLongBuf=null,guidedLongDecoded=null,guidedLongTrimmer=null,guidedLongStart=0,guidedLongEnd=0
 const singingData=()=>{
   if(!data.singing){
@@ -332,7 +335,7 @@ async function showAnalysis(host,request,trimmer,applyTiming=false){
     }
     row.append(button)
     function setTiming(offset){
-      current.bpm=result.bpm;current.offset=offset
+      current.bpm=result.bpm;current.offset=offset;current.beatGrid=result.beatGrid
       $('songBpm').value=current.bpm;$('songOffset').value=current.offset
       refreshScoreWarning();save()
     }
@@ -691,6 +694,84 @@ $('sampleForm').onsubmit=async e=>{
   }finally{$('saveVoice').disabled=false}
 }
 
+const selectedClips=new Set()
+let selectingClips=false,clipAnchor=null,changingClips=false
+
+function updateClipSelection(){
+  $('selectClips').textContent=selectingClips?'Done':'Select'
+  $('selectClips').setAttribute('aria-pressed',String(selectingClips))
+  $('selectionCount').textContent=selectingClips?selectedClips.size+' selected':''
+  $('clipSelectionActions').hidden=!selectingClips
+  $('assignSelection').disabled=$('deleteSelection').disabled=changingClips||!selectedClips.size
+  $('selectClips').disabled=changingClips
+  for(const input of $('clipList').querySelectorAll('input[data-clip-id]')){
+    input.checked=selectedClips.has(input.dataset.clipId)
+    input.closest('.clip-item').classList.toggle('marked',input.checked)
+  }
+}
+function setClipSelectionMode(enabled){
+  selectingClips=enabled
+  selectedClips.clear()
+  clipAnchor=null
+  if(enabled)fillSingerSelect($('assignSelectionTo'),null,{allowNew:false})
+  drawSinging()
+  $('selectClips').focus()
+}
+function toggleClipSelection(id,range){
+  if(changingClips)return
+  const order=Array.from($('clipList').querySelectorAll('input[data-clip-id]'), input=>input.dataset.clipId)
+  const start=order.indexOf(clipAnchor),end=order.indexOf(id)
+  if(end<0)return
+  if(range&&start>=0){
+    for(const key of order.slice(Math.min(start,end),Math.max(start,end)+1))selectedClips.add(key)
+  }else{
+    if(selectedClips.has(id))selectedClips.delete(id)
+    else selectedClips.add(id)
+    clipAnchor=id
+  }
+  updateClipSelection()
+}
+$('selectClips').onclick=()=>setClipSelectionMode(!selectingClips)
+$('assignSelection').onclick=async()=>{
+  if(changingClips||!selectedClips.size)return
+  const singer=$('assignSelectionTo').value||null
+  const clips=orderedClips().filter(c=>selectedClips.has(c.id))
+  stopClipPlayback()
+  for(const clip of clips)assignAndMoveClipLocal(clip.id,singer)
+  setClipSelectionMode(false)
+  await save()
+}
+async function trashClips(ids){
+  if(changingClips||!ids.length)return
+  const count=ids.length
+  if(!confirm(`Move ${count} clip${count===1?'':'s'} to the Trash?`))return
+  changingClips=true
+  updateClipSelection()
+  stopClipPlayback()
+  const removed=new Set()
+  try{
+    for(const id of ids){
+      await api.singDeleteClip(id)
+      removed.add(id)
+    }
+  }catch(e){problem(e)}
+  finally{
+    const sd=singingData()
+    sd.clips=sd.clips.filter(c=>!removed.has(c.id))
+    for(const s of sd.songs){
+      if(removed.has(s.defaultClipId))s.defaultClipId=sd.clips[0]?.id||null
+      for(const p of s.phrases)if(removed.has(p.voiceClipId))p.voiceClipId=null
+    }
+    for(const id of removed)selectedClips.delete(id)
+    if(removed.size)await save()
+    changingClips=false
+    if(!selectedClips.size)selectingClips=false
+    drawSinging()
+    if(!$("clipDialog").open)$("selectClips").focus()
+  }
+  return removed.size===count
+}
+$('deleteSelection').onclick=()=>trashClips([...selectedClips])
 function orderedClips(){
   const sd=singingData(),out=[],seen=new Set()
   for(const s of allSingers()){
@@ -777,12 +858,15 @@ function drawSinging(){
   $('songTitle').value=s.title||''
   $('lyrics').value=s.lyrics||''
   $('songBpm').value=s.bpm
+  refreshTempoControls(s)
   $('songOffset').value=s.offset
   $('backingName').textContent=s.backingName||'None imported'
   $('clipCount').textContent=sd.clips.length
 
   // Clips list grouped by Singer & transport bar
   const ordered=orderedClips()
+  const clipIds=new Set(ordered.map(c=>c.id))
+  for(const id of selectedClips)if(!clipIds.has(id))selectedClips.delete(id)
   const clipNowIdx=ordered.length?Math.max(0,Math.min(ordered.length-1,selectedClipIdx)):0
   selectedClipIdx=clipNowIdx
   $('clipPrev').disabled=!ordered.length
@@ -819,14 +903,41 @@ function drawSinging(){
       playClipAt(idx,false)
     }
     const meta=document.createElement('div');meta.className='clip-meta'
-    const st=document.createElement('strong');st.textContent=clip.name
-    const sm=document.createElement('small');sm.textContent='Lyric: '+clip.lyric
+    const st=document.createElement('strong');st.textContent=clip.lyric
+    const sm=document.createElement('small');sm.textContent=clip.name
     meta.append(st,sm)
+    const sPick=document.createElement('select');sPick.className='clip-singer-select'
+    sPick.setAttribute('aria-label',`Assign ${clip.name} to singer`)
+    sPick.title='Assign clip to singer'
+    sPick.append(new Option('Unassigned',''))
+    for(const sg of allSingers())sPick.append(new Option(sg.name,sg.id))
+    sPick.value=(clip.singerId&&allSingers().some(sg=>sg.id===clip.singerId))?clip.singerId:''
+    sPick.onclick=e=>e.stopPropagation()
+    sPick.onchange=async e=>{
+      e.stopPropagation()
+      assignAndMoveClipLocal(clip.id,sPick.value||null,null)
+      await save();drawSinging()
+    }
     const trim=document.createElement('button');trim.type='button';trim.className='small';trim.innerHTML=icon('scissors')
     trim.setAttribute('aria-label','Edit or trim '+clip.name)
     trim.onclick=e=>{e.stopPropagation();setActiveSingingArea('clips');openClipModal('edit',clip)}
-    row.onclick=()=>{setActiveSingingArea('clips');selectedClipIdx=idx;drawSinging()}
-    row.append(grip,play,meta,trim)
+    row.onclick=e=>{
+      setActiveSingingArea('clips')
+      if(selectingClips||e.metaKey||e.shiftKey){
+        if(!selectingClips)setClipSelectionMode(true)
+        toggleClipSelection(clip.id,e.shiftKey)
+        return
+      }
+      selectedClipIdx=idx;drawSinging()
+    }
+    if(selectingClips){
+      const check=document.createElement('input')
+      check.type='checkbox'
+      check.dataset.clipId=clip.id
+      check.setAttribute('aria-label',`Select ${clip.lyric} · ${clip.name}`)
+      check.onclick=e=>{e.stopPropagation();toggleClipSelection(clip.id,e.shiftKey)}
+      row.append(check,play,meta)
+    }else row.append(grip,play,meta,sPick,trim)
     return row
   }
 
@@ -848,6 +959,30 @@ function drawSinging(){
       await save();drawSinging()
     }
     wrap.append(head)
+    if(selectingClips&&items.length){
+      const group=document.createElement('button')
+      group.type='button';group.className='small'
+      group.textContent='Select group'
+      group.setAttribute('aria-label','Select group '+title)
+      group.onclick=()=>{
+        if(changingClips)return
+        for(const clip of items)selectedClips.add(clip.id)
+        updateClipSelection()
+      }
+      wrap.append(group)
+    }
+    const needed=missingSongSyllables(song(),singerId,sd.clips)
+    if(needed.length){
+      const row=document.createElement('div');row.className='clip-missing-row'
+      row.title='Optional. These can be generated from a narration sample: '+needed.join(', ')
+      const text=document.createElement('span')
+      text.textContent=`${needed.length} syllable${needed.length===1?'':'s'} in this song not recorded`
+      const recBtn=document.createElement('button');recBtn.type='button';recBtn.className='small'
+      recBtn.textContent='Record'
+      recBtn.onclick=e=>{e.stopPropagation();openGuidedModal({pack:'songMissing',singerId})}
+      row.append(text,recBtn)
+      wrap.append(row)
+    }
     if(!collapsed){
       if(!items.length){
         const empty=document.createElement('div');empty.className='clip-group-empty';empty.textContent='Drag clips here to assign'
@@ -856,10 +991,6 @@ function drawSinging(){
         for(const clip of items)wrap.append(renderClipRow(clip,singerId))
       }
     }
-    const available=new Set(items.map(c=>c.lyric.trim().toLowerCase()))
-    const needed=[...new Set(song().phrases.filter(p=>(p.voiceClipId||song().defaultClipId||null)===singerId).flatMap(p=>p.notes.map(n=>String(n.lyric||'').trim())).filter(Boolean))]
-      .filter(x=>!available.has(x.toLowerCase()))
-    if(needed.length){const hint=document.createElement('div');hint.className='clip-group-empty';hint.textContent='Optional clips for this song: '+needed.join(', ');wrap.append(hint)}
     return wrap
   }
 
@@ -872,6 +1003,7 @@ function drawSinging(){
   const unassigned=sd.clips.filter(c=>!c.singerId||!knownIds.has(c.singerId))
   if(unassigned.length||!singers.length)groupNodes.push(renderGroup('unassigned','Unassigned',null,unassigned))
   $('clipList').replaceChildren(...groupNodes)
+  updateClipSelection()
   updateActiveAreaStyles()
 
   // Default singer dropdown (Voices + clip-only Singers, plus + New singer…)
@@ -968,15 +1100,14 @@ async function drawBackingTrimmer(){
 
 function validateScore(s){
   if(!(s.bpm>=30&&s.bpm<=300))return 'Tempo must be between 30 and 300 BPM.'
-  const scale=60/s.bpm
   let prevEnd=0
   const all=s.phrases.flatMap(p=>p.notes)
   if(!all.length)return 'Add at least one note.'
   for(const p of s.phrases){
     for(const n of p.notes){
       if(!String(n.lyric||'').trim())return 'Each note needs a lyric syllable.'
-      const start=(s.offset||0)+n.beat*scale
-      const dur=n.beats*scale
+      const start=(s.offset||0)+beatSeconds(s,n.beat)
+      const dur=beatSeconds(s,n.beat+n.beats)-beatSeconds(s,n.beat)
       if(dur<.09999||dur>12.00001)return `“${n.lyric}” needs a length of 0.1–12 seconds. Use Fit timing.`
       if(start<prevEnd-.00001)return `“${n.lyric}” starts too early at beat ${n.beat}. Use Fit timing.`
       prevEnd=start+dur
@@ -989,7 +1120,7 @@ function validateScore(s){
 
 function songFingerprint(s){
   return JSON.stringify({
-    useSungVowels:!!s.useSungVowels,preferPhrases:!!s.preferPhrases,bpm:s.bpm,offset:s.offset,backingFile:s.backingFile,backingStart:s.backingStart,
+    useSungVowels:!!s.useSungVowels,preferPhrases:!!s.preferPhrases,bpm:s.bpm,offset:s.offset,beatGrid:s.beatGrid,backingFile:s.backingFile,backingStart:s.backingStart,
     backingEnd:s.backingEnd,backingGain:s.backingGain,vocalGain:s.vocalGain,
     defaultClipId:s.defaultClipId,lyrics:s.lyrics,
     phrases:(s.phrases||[]).map(p=>({v:p.voiceClipId,n:(p.notes||[]).map(n=>[n.beat,n.beats,n.midi,n.lyric])}))
@@ -1080,6 +1211,28 @@ function stopRollPlay(){
   if($('rollPlay'))$('rollPlay').innerHTML=icon('play')
   document.querySelectorAll('#melodyRoll .note-pill.playing').forEach(el=>el.classList.remove('playing'))
 }
+function validBeatGrid(grid){
+  return Array.isArray(grid)&&grid.length>=2&&grid[0]===0&&
+    grid.every((value,i)=>Number.isFinite(value)&&(!i||value>grid[i-1]))
+}
+function beatSeconds(s,beat){
+  const grid=s.beatGrid
+  if(!grid?.length)return beat*60/s.bpm
+  const i=Math.max(0,Math.min(grid.length-2,Math.floor(beat)))
+  return grid[i]+(beat-i)*(grid[i+1]-grid[i])
+}
+function secondsBeat(s,seconds){
+  const grid=s.beatGrid
+  if(!grid?.length)return seconds*s.bpm/60
+  let low=0,high=grid.length-1
+  while(high-low>1){
+    const mid=Math.floor((high+low)/2)
+    if(grid[mid]<=seconds)low=mid
+    else high=mid
+  }
+  return low+(seconds-grid[low])/(grid[high]-grid[low])
+}
+
 function rollScale(){
   const s=song(),beatWidth=rollBeatWidth
   return {beatWidth,scale:Math.min(300,Math.max(30,s.bpm))/60*beatWidth}
@@ -1117,14 +1270,13 @@ function drawRoll(){
   const singers=[...new Set(s.phrases.map(p=>p.voiceClipId||s.defaultClipId).filter(Boolean))].sort()
   const palette=['#b24420','#2866a4','#7752a0','#287c62','#aa6e18','#a43b68']
   const {beatWidth,scale}=rollScale()
-  const step=Math.max(1,beatWidth/4)
   const high=Math.max(65,...notes.map(n=>n.midi+2)),low=Math.min(55,...notes.map(n=>n.midi-2))
   const height=(high-low+1)*16
   const origin=Math.max(0,s.offset||0)*scale,trim=s.backingStart||0
   const seconds=Math.max(0,(s.backingEnd??s.backingDuration??0)-trim)
   const lastEnd=notes.reduce((m,n)=>Math.max(m,n.beat+n.beats),0)
-  const maxTime=Math.max(seconds,lastEnd*60/Math.min(300,Math.max(30,s.bpm))+0.5)
-  const width=Math.min(100000,Math.max(512,seconds*scale,...notes.map(n=>origin+(n.beat+n.beats+1)*beatWidth)))
+  const maxTime=Math.max(seconds,(s.offset||0)+beatSeconds(s,lastEnd)+0.5)
+  const width=Math.min(100000,Math.max(512,seconds*scale,origin+beatSeconds(s,lastEnd+1)*scale))
   roll.replaceChildren()
   for(const [start,end] of s.instrumentals||[]){
     const a=Math.max(0,start-trim),b=Math.min(seconds,end-trim)
@@ -1135,6 +1287,16 @@ function drawRoll(){
     roll.append(shade)
   }
   roll.style.width=width+'px';roll.style.height=height+54+'px'
+  roll.style.backgroundImage=s.beatGrid?.length?'linear-gradient(#47382712 1px,transparent 1px)':''
+  if(s.beatGrid?.length){
+    const count=Math.ceil(secondsBeat(s,(width-origin)/scale))
+    for(let beat=0;beat<=count;beat++){
+      const line=document.createElement('div')
+      Object.assign(line.style,{position:'absolute',top:'0',bottom:'0',width:'1px',pointerEvents:'none',
+        left:origin+beatSeconds(s,beat)*scale+'px',background:beat%4?'#47382720':'#47382750'})
+      roll.append(line)
+    }
+  }
   roll.style.backgroundSize=`${beatWidth}px 16px`
   roll.style.backgroundPosition=origin+'px 0'
   if($('rollZoomReset'))$('rollZoomReset').textContent=Math.round(beatWidth/64*100)+'%'
@@ -1144,16 +1306,15 @@ function drawRoll(){
   if($('rollPlay'))$('rollPlay').disabled=!canPlay
 
   const sources=s.lastNoteSources||[]
-  const tempo=Math.min(300,Math.max(30,s.bpm))
   for(const [idx,n] of notes.entries()){
     const block=document.createElement('button'),label=document.createElement('span')
     block.type='button';block.className='note-pill'
     const phrase=s.phrases.find(p=>p.notes.includes(n)), singer=phrase?.voiceClipId||s.defaultClipId
     block.style.backgroundColor=palette[Math.max(0,singers.indexOf(singer))%palette.length]
     if(selectedRollNotes.has(n.id))block.style.outline='2px solid white'
-    const startSec=Math.max(0,s.offset||0)+n.beat*60/tempo
+    const startSec=Math.max(0,s.offset||0)+beatSeconds(s,n.beat)
     block.dataset.startSec=String(startSec)
-    block.dataset.endSec=String(startSec+n.beats*60/tempo)
+    block.dataset.endSec=String(Math.max(0,s.offset||0)+beatSeconds(s,n.beat+n.beats))
     const textSpan=document.createElement('span');textSpan.textContent=midiName(n.midi)
     const resize=document.createElement('span');resize.className='note-resize';resize.title='Drag right edge to resize length'
     block.append(textSpan,resize)
@@ -1161,9 +1322,9 @@ function drawRoll(){
     block.title=n.lyric+' · '+midiName(n.midi)+' · Beat '+n.beat+' · '+n.beats+' beats'+srcText
     label.className='note-lyric';label.textContent=n.lyric
     const place=(beat,beats,midi)=>{
-      const w=Math.max(16,beats*beatWidth-2)
+      const w=Math.max(16,(beatSeconds(s,beat+beats)-beatSeconds(s,beat))*scale-2)
       block.style.width=label.style.width=w+'px'
-      block.style.left=label.style.left=origin+beat*beatWidth+'px'
+      block.style.left=label.style.left=origin+beatSeconds(s,beat)*scale+'px'
       block.style.top=(high-midi)*16+'px';label.style.top=height+'px'
       textSpan.textContent=midiName(midi)
     }
@@ -1174,10 +1335,10 @@ function drawRoll(){
       resize.setPointerCapture(e.pointerId)
       let beats=n.beats
       resize.onpointermove=ev=>{
-        beats=Math.max(0.25,n.beats+Math.round((ev.clientX-e.clientX)/step)/4)
+        beats=Math.max(0.25,Math.round((secondsBeat(s,beatSeconds(s,n.beat+n.beats)+(ev.clientX-e.clientX)/scale)-n.beat)*4)/4)
         place(n.beat,beats,n.midi)
       }
-      resize.onpointerup=()=>{resize.onpointermove=null;n.beats=beats;drawPhrases();save()}
+      resize.onpointerup=()=>{resize.onpointermove=null;n.beats=beats;n.userEdited=true;drawPhrases();save()}
       resize.onpointercancel=drawRoll
     }
     block.onpointerdown=e=>{
@@ -1191,11 +1352,11 @@ function drawRoll(){
       block.setPointerCapture(e.pointerId)
       let db=0,dm=0
       block.onpointermove=ev=>{
-        db=Math.max(-Math.min(...moving.map(x=>x.beat)),Math.round((ev.clientX-e.clientX)/step)/4)
+        db=Math.max(-Math.min(...moving.map(x=>x.beat)),Math.round((secondsBeat(s,beatSeconds(s,n.beat)+(ev.clientX-e.clientX)/scale)-n.beat)*4)/4)
         dm=Math.min(81-Math.max(...moving.map(x=>x.midi)),Math.max(40-Math.min(...moving.map(x=>x.midi)),-Math.round((ev.clientY-e.clientY)/16)))
         place(n.beat+db,n.beats,n.midi+dm)
       }
-      block.onpointerup=()=>{block.onpointermove=null;for(const x of moving){x.beat+=db;x.midi+=dm}if(db||dm)s.lastNoteSources=null;drawPhrases();save()}
+      block.onpointerup=()=>{block.onpointermove=null;for(const x of moving){x.beat+=db;x.midi+=dm;if(db||dm)x.userEdited=true}if(db||dm)s.lastNoteSources=null;drawPhrases();save()}
       block.onpointercancel=drawRoll
     }
     roll.append(block,label)
@@ -1307,14 +1468,75 @@ $('rollPlay').onclick=async()=>{
   }
 }
 
+function drawSongSteps(){
+  const host=$('songSteps')
+  if(!host||!data)return
+  const s=song(),sd=singingData()
+  const prevFp=songMixFingerprints.get(s.id)
+  const isOutdated=Boolean(s.lastFolder&&prevFp&&prevFp!==songFingerprint(s))
+  const {steps,nextIndex}=computeSongStepState({
+    hasBacking:Boolean(s.backingFile),
+    hasSinger:Boolean(data.voices.length||sd.clips.length),
+    hasWords:songHasWords(s),
+    hasMix:Boolean(s.lastFolder),
+    isOutdated
+  })
+  const list=document.createElement('div');list.className='song-steps-list'
+  steps.forEach((st,i)=>{
+    const item=document.createElement('span')
+    item.className='song-step'+(st.done?' done':(i===nextIndex?' next':''))
+    item.setAttribute('aria-label',`Step ${i+1}, ${st.label}, ${st.done?'done':'to do'}`)
+    const mark=document.createElement('span');mark.className='step-mark';mark.setAttribute('aria-hidden','true')
+    mark.textContent=st.done?'✓':String(i+1)
+    item.append(mark,document.createTextNode(st.label))
+    list.append(item)
+  })
+  const nextRow=document.createElement('div');nextRow.className='song-steps-next'
+  const addBtn=(label,fn,disabled=false)=>{
+    const b=document.createElement('button');b.type='button';b.className='light compact-btn';b.textContent=label
+    b.disabled=disabled;b.onclick=fn;nextRow.append(b)
+  }
+  const addNote=text=>{const sp=document.createElement('span');sp.textContent=text;nextRow.append(sp)}
+  if(nextIndex===0){
+    addBtn('Import backing…',()=>$('importBacking').click())
+    addNote('Start with the instrumental you want to sing over.')
+  }else if(nextIndex===1){
+    addBtn('Record a voice…',()=>openGuidedModal())
+    addNote('Karaoke mode walks you through it.')
+  }else if(nextIndex===2){
+    addNote('Type the words in Lyrics below, one line per phrase.')
+  }else if(nextIndex===3){
+    addBtn('Render mix',()=>$('renderMix').click(),singRendering)
+    addNote(singRendering?'Working on it…':'New words are fitted to notes for you.')
+  }else{
+    if(s.lastFolder)addBtn('Play mix',()=>playSingStem('mix'))
+    addNote('Your song is ready. Change anything below and render again.')
+  }
+  host.replaceChildren(list,nextRow)
+}
+
 function refreshScoreWarning(){
   drawRoll()
   updateMixOutdatedBadge()
-  const msg=validateScore(song())
-  const risky=[...new Set(song().phrases.flatMap(p=>p.notes.map(n=>({text:String(n.lyric||'').trim(),singer:p.voiceClipId||song().defaultClipId||null}))).filter(({text,singer})=>text&&/[a-zа-яё]/i.test(text)&&!/[aeiouyаеиоуыэюяё]/i.test(text)&&!singingData().clips.some(c=>(c.singerId||null)===singer&&String(c.lyric||'').trim().toLowerCase()===text.toLowerCase())).map(x=>x.text))]
+  drawSongSteps()
+  const s=song(),box=$('scoreWarning')
+  if(!songHasWords(s)){
+    box.replaceChildren();box.hidden=true;return
+  }
+  const msg=validateScore(s).replace(/Use Fit timing\./g,'Press Fix timing.')
+  const risky=[...new Set(s.phrases.flatMap(p=>p.notes.map(n=>({text:String(n.lyric||'').trim(),singer:p.voiceClipId||s.defaultClipId||null}))).filter(({text,singer})=>text&&/[a-zа-яё]/i.test(text)&&!/[aeiouyаеиоуыэюяё]/i.test(text)&&!singingData().clips.some(c=>(c.singerId||null)===singer&&String(c.lyric||'').trim().toLowerCase()===text.toLowerCase())).map(x=>x.text))]
   const advice=risky.length?'Check before rendering: '+risky.join(', ')+' may lack a vowel. Join each with a neighboring syllable that contains one.':''
-  $('scoreWarning').textContent=[msg,advice].filter(Boolean).join(' ')
-  $('scoreWarning').hidden=!msg&&!advice
+  const combined=[msg,advice].filter(Boolean).join(' ')
+  if(!combined){box.replaceChildren();box.hidden=true;return}
+  const span=document.createElement('span');span.className='inline-warning-text';span.textContent=combined
+  box.replaceChildren(span)
+  if(msg&&s.backingFile){
+    const fix=document.createElement('button');fix.type='button';fix.className='light compact-btn'
+    fix.textContent='Fix timing';fix.disabled=singRendering
+    fix.onclick=()=>fitPhraseTiming(null)
+    box.append(fix)
+  }
+  box.hidden=false
 }
 
 function refreshLyricsTargetUI(){
@@ -1382,7 +1604,7 @@ async function fitPhraseTiming(phraseIndex,matchBacking=false,suggestOnly=false)
   const snapshot=JSON.stringify(s)
   const seconds=(s.backingEnd??s.backingDuration)-(s.backingStart??0)
   if(!(seconds>0))return problem("Wait for the backing track to load and check its trim.")
-  const req={bpm:s.bpm,offset:s.offset??0,seconds,phrases:s.phrases}
+  const req={bpm:s.bpm,offset:s.offset??0,beatGrid:s.beatGrid,seconds,phrases:s.phrases}
   if(phraseIndex!=null)req.phraseIndex=phraseIndex
   if(matchBacking)Object.assign(req,{matchBacking,suggestOnly,instrumentals:s.instrumentals||[],backingFile:s.backingFile,backingStart:s.backingStart||0})
   const result=await api.singTiming(req)
@@ -1393,7 +1615,7 @@ async function fitPhraseTiming(phraseIndex,matchBacking=false,suggestOnly=false)
   }
   if(matchBacking){
     if(!confirm(`Apply ${result.bpm} BPM and spread vocals from ${result.entrance} to ${result.finish} s across the backing? This replaces manual timing and rests. Pitches and singers stay unchanged.`))return
-    Object.assign(s,{bpm:result.bpm,offset:result.offset,phrases:result.phrases})
+    Object.assign(s,{bpm:result.bpm,offset:result.offset,beatGrid:result.beatGrid,phrases:result.phrases})
     drawSinging();save();return
   }
   if(phraseIndex!=null&&result.phrases[phraseIndex]&&s.phrases[phraseIndex]){
@@ -1404,9 +1626,28 @@ async function fitPhraseTiming(phraseIndex,matchBacking=false,suggestOnly=false)
   drawPhrases();save()
 }
 
+const HARMONY_KEYS=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'].flatMap(pc=>[`${pc} major`,`${pc} minor`])
+function drawHarmonyControls(){
+  const s=song()
+  const hasHarmony=Boolean(s.keyName)
+  $('createMelody').disabled=singRendering||!s.backingFile||!s.lyrics?.trim()
+  $('tryAnotherMelody').hidden=!hasHarmony
+  $('tryAnotherMelody').disabled=singRendering||!s.backingFile||!s.lyrics?.trim()
+  $('previewMelody').hidden=!hasHarmony&&!s.phrases.some(p=>p.notes.some(n=>String(n.lyric||'').trim()))
+  $('previewMelody').disabled=singRendering||!s.backingFile||!s.phrases.some(p=>p.notes.length)
+  $('harmonyRow').hidden=!hasHarmony
+  if(hasHarmony){
+    const sel=$('songKey')
+    if(!sel.options.length)sel.replaceChildren(...HARMONY_KEYS.map(k=>new Option(k,k)))
+    sel.value=HARMONY_KEYS.includes(s.keyName)?s.keyName:'C major'
+    $('songChords').value=s.chordsText||''
+  }
+}
+
 function drawPhrases(){
   const s=song(),sd=singingData()
   refreshLyricsTargetUI()
+  drawHarmonyControls()
   let flatIdx=0
   $('phraseList').replaceChildren(...s.phrases.map((phrase,pIdx)=>{
     const card=document.createElement('div');card.className='phrase-card'
@@ -1445,11 +1686,11 @@ function drawPhrases(){
       }
     }
 
-    const collapsed=collapsedPhrases.has(phrase.id)
+    const collapsed=!expandedPhrases.has(phrase.id)
     const collapseBtn=document.createElement('button');collapseBtn.type='button';collapseBtn.className='small'
     collapseBtn.textContent=collapsed?'▸':'▾'
     collapseBtn.setAttribute('aria-label',`${collapsed?'Expand':'Collapse'} phrase ${pIdx+1}`)
-    collapseBtn.onclick=()=>{if(collapsed)collapsedPhrases.delete(phrase.id);else collapsedPhrases.add(phrase.id);drawPhrases()}
+    collapseBtn.onclick=()=>{if(collapsed)expandedPhrases.add(phrase.id);else expandedPhrases.delete(phrase.id);drawPhrases()}
 
     const title=document.createElement('strong');title.textContent='Phrase '+(pIdx+1);title.style.marginRight='0'
     const summary=document.createElement('span');summary.className='phrase-summary'
@@ -1470,6 +1711,7 @@ function drawPhrases(){
 
     const addNoteBtn=document.createElement('button');addNoteBtn.type='button';addNoteBtn.className='small';addNoteBtn.textContent='+ Note'
     addNoteBtn.onclick=()=>{
+      expandedPhrases.add(phrase.id)
       const lastEnd=phrase.notes.reduce((m,n)=>Math.max(m,Number(n.beat)+Number(n.beats)),0)
       const lastMidi=phrase.notes.at(-1)?.midi??60
       phrase.notes.push({id:uid(),beat:lastEnd,beats:1,midi:lastMidi,lyric:''})
@@ -1519,14 +1761,14 @@ function drawPhrases(){
         const makeNum=(lbl,val,step,cb)=>{
           const wrap=document.createElement('div');const l=document.createElement('label');l.textContent=lbl
           const inp=document.createElement('input');inp.type='number';inp.step=step;inp.value=val
-          inp.oninput=()=>{cb(Number(inp.value));refreshScoreWarning();save()}
+          inp.oninput=()=>{cb(Number(inp.value));note.userEdited=true;refreshScoreWarning();save()}
           wrap.append(l,inp);return wrap
         }
         const pWrap=document.createElement('div');const pLbl=document.createElement('label');pLbl.textContent='Pitch'
         const pSel=document.createElement('select')
         for(let m=40;m<=81;m++)pSel.append(new Option(`${midiName(m)} (${m})`,m))
         pSel.value=note.midi
-        pSel.onchange=()=>{note.midi=Number(pSel.value);drawRoll();save()}
+        pSel.onchange=()=>{note.midi=Number(pSel.value);note.userEdited=true;drawRoll();save()}
         pWrap.append(pLbl,pSel)
 
         const lWrap=document.createElement('div');const lLbl=document.createElement('label');lLbl.textContent='Lyric syllable'
@@ -1579,7 +1821,40 @@ $('deleteSong').onclick=()=>{
   drawSinging();save()
 }
 $('songTitle').oninput=e=>{song().title=e.target.value;$('songSelect').selectedOptions[0].textContent=song().title||'Untitled song';save()}
-$('songBpm').oninput=e=>{song().bpm=Number(e.target.value);refreshScoreWarning();save()}
+const previousTempo=new Map()
+function refreshTempoControls(s){
+  $('updateTempo').disabled=!s.backingFile
+  $('halfTempo').disabled=s.bpm<60
+  $('doubleTempo').disabled=s.bpm>150
+  $('undoTempo').hidden=!previousTempo.has(s.id)
+}
+async function changeTempo(factor){
+  const s=song(),snapshot=JSON.stringify(s)
+  const timing={bpm:s.bpm,offset:s.offset||0,beatGrid:s.beatGrid}
+  const seconds=(s.backingEnd??s.backingDuration)-s.backingStart
+  const request=factor?{tempoFactor:factor}:{gridOnly:true,backingFile:s.backingFile,backingStart:s.backingStart}
+  const result=await api.singTiming({...timing,seconds,...request})
+  if(song()!==s||JSON.stringify(s)!==snapshot)return
+  if(!factor&&!confirm(`Update to ${result.bpm} BPM and use tracked beats? Note times will change. You can undo this.`))return
+  previousTempo.set(s.id,timing)
+  Object.assign(s,result)
+  drawSinging();save()
+}
+$('updateTempo').onclick=()=>changeTempo()
+$('halfTempo').onclick=()=>changeTempo(.5)
+$('doubleTempo').onclick=()=>changeTempo(2)
+$('undoTempo').onclick=()=>{
+  const s=song()
+  Object.assign(s,previousTempo.get(s.id))
+  previousTempo.delete(s.id)
+  drawSinging();save()
+}
+$('songBpm').oninput=e=>{
+  const s=song()
+  s.bpm=Number(e.target.value);s.beatGrid=undefined
+  previousTempo.delete(s.id)
+  refreshTempoControls(s);refreshScoreWarning();save()
+}
 $('songOffset').oninput=e=>{song().offset=Number(e.target.value);refreshScoreWarning();save()}
 $('defaultSinger').onchange=e=>{
   if(e.target.value===NEW_SINGER_VALUE){
@@ -1590,7 +1865,7 @@ $('defaultSinger').onchange=e=>{
   }
   song().defaultClipId=e.target.value;save()
 }
-$('lyrics').oninput=e=>{song().lyrics=e.target.value;save()}
+$('lyrics').oninput=e=>{song().lyrics=e.target.value;drawHarmonyControls();refreshScoreWarning();save()}
 async function fitLyrics(targetOverride=null){
   const s=song(),text=s.lyrics
   if(!text?.trim())return problem('Enter lyrics first.')
@@ -1631,6 +1906,67 @@ async function fitLyrics(targetOverride=null){
   return true
 }
 $('fitLyrics').onclick=()=>fitLyrics()
+async function composeSongMelody({tryAnother=false,keyOverride=null,chordsOverride=null}={}){
+  const s=song(),text=s.lyrics
+  if(!s.backingFile)return problem('Import a backing track first.')
+  if(!text?.trim())return problem('Enter lyrics first, one line per phrase.')
+  const variation=tryAnother?((s.melodyVariation||0)+1):(s.melodyVariation||0)
+  const snapshot=JSON.stringify(s)
+  setStatus('Creating melody…','Analyzing key, chords and syllable rhythm')
+  const res=await api.singCompose({
+    backingFile:s.backingFile,
+    backingStart:Number(s.backingStart||0),
+    backingEnd:s.backingEnd!=null&&s.backingEnd>(s.backingStart||0)?Number(s.backingEnd):null,
+    bpm:Number(s.bpm)||90,
+    offset:Number(s.offset||0),
+    beatGrid:s.beatGrid,
+    text,
+    midi:s.suggestedPitch??s.phrases[0]?.notes[0]?.midi??64,
+    variation,
+    key:keyOverride??s.keyName??null,
+    chords:chordsOverride??null,
+    instrumentals:s.instrumentals||[],
+    existingPhrases:s.phrases.map(p=>({voice:p.voiceClipId,notes:p.notes}))
+  })
+  if(song()!==s||JSON.stringify(s)!==snapshot)return problem('Song changed during melody creation. Try again.')
+  s.phrases=res.phrases.map(p=>({
+    id:uid(),
+    voiceClipId:p.voice||null,
+    lyrics:p.lyrics||null,
+    notes:p.notes.map(n=>({id:uid(),beat:n.beat,beats:n.beats,midi:n.midi,lyric:n.lyric,userEdited:!!n.userEdited}))
+  }))
+  if(s.bpm!==res.bpm||s.offset!==res.offset||!s.beatGrid?.length){
+    previousTempo.set(s.id,{bpm:s.bpm,offset:s.offset,beatGrid:s.beatGrid})
+  }
+  s.bpm=res.bpm;s.offset=res.offset;s.beatGrid=res.beatGrid
+  s.keyName=res.key;s.chordsText=res.chordText;s.melodyVariation=res.variation
+  s.fittedLyrics=text;s.lastNoteSources=null
+  $('songBpm').value=s.bpm;$('songOffset').value=s.offset
+  drawSinging();await save()
+  setStatus(`${res.key} · ${res.chordText}`,'Melody ready — preview tune or edit notes')
+}
+$('createMelody').onclick=()=>composeSongMelody({tryAnother:false,keyOverride:'',chordsOverride:''})
+$('tryAnotherMelody').onclick=()=>composeSongMelody({tryAnother:true})
+$('songKey').onchange=e=>composeSongMelody({tryAnother:false,keyOverride:e.target.value,chordsOverride:''})
+$('applyChords').onclick=()=>composeSongMelody({tryAnother:false,keyOverride:$('songKey').value,chordsOverride:$('songChords').value})
+$('previewMelody').onclick=async()=>{
+  const s=song()
+  if(!s.backingFile||!s.phrases.some(p=>p.notes.length))return
+  setStatus('Preparing tune preview…','Synthesizing melody tones over backing')
+  const bytes=await api.singMelodyPreview({
+    backingFile:s.backingFile,
+    backingStart:Number(s.backingStart||0),
+    backingEnd:s.backingEnd!=null&&s.backingEnd>(s.backingStart||0)?Number(s.backingEnd):null,
+    bpm:Number(s.bpm)||90,
+    offset:Number(s.offset||0),
+    beatGrid:s.beatGrid,
+    backingGain:Number(s.backingGain??0.7),
+    phrases:s.phrases.map(p=>({notes:p.notes.map(n=>({beat:n.beat,beats:n.beats,midi:n.midi}))}))
+  })
+  setAudio($('player'),new Blob([bytes],{type:'audio/wav'}))
+  $('player').hidden=false;$('player').play()
+  setStatus(`${s.title||'Untitled song'} (Tune preview)`,s.keyName?`${s.keyName} · ${s.chordsText||''}`:'Melody tone over backing')
+}
 $('detectMelody').onclick=()=>$('guideFile').click()
 $('guideFile').onchange=async e=>{
   const file=e.target.files[0];e.target.value='';if(!file)return
@@ -1645,7 +1981,7 @@ $('guideFile').onchange=async e=>{
     if(audio.duration>180)throw Error('Use a guide of at most three minutes.')
     bytes=wav(audio)
   }
-  const result=await api.singMelody({bytes,m4a,bpm:s.bpm,offset:s.offset??0})
+  const result=await api.singMelody({bytes,m4a,bpm:s.bpm,offset:s.offset??0,beatGrid:s.beatGrid})
   if(song()!==s||JSON.stringify(s)!==snapshot)return problem('Song changed during analysis. Try again.')
   const cents=result.tuningCents
   const tuning=Math.abs(cents)>30 ? ` Guide tuning is about ${Math.abs(cents)} cents ${cents>0?'sharp':'flat'}.` : ''
@@ -1670,7 +2006,9 @@ for(const id of ['backingGain','vocalGain']){
 $('addPhrase').onclick=()=>{
   const s=song()
   const lastEnd=s.phrases.flatMap(p=>p.notes).reduce((m,n)=>Math.max(m,Number(n.beat)+Number(n.beats)),0)
-  s.phrases.push({id:uid(),voiceClipId:null,notes:[{id:uid(),beat:lastEnd+0.5,beats:1,midi:s.suggestedPitch??60,lyric:''}]})
+  const added={id:uid(),voiceClipId:null,notes:[{id:uid(),beat:lastEnd+0.5,beats:1,midi:s.suggestedPitch??60,lyric:''}]}
+  s.phrases.push(added)
+  expandedPhrases.add(added.id)
   lyricsTargetPhrase=String(s.phrases.length-1)
   s.lastNoteSources=null
   drawPhrases();save()
@@ -1685,6 +2023,7 @@ $('backingFile').onchange=async e=>{
   const stored=await api.singSaveBacking({bytes,ext})
   const s=song()
   delete s.instrumentals
+  s.beatGrid=undefined;previousTempo.delete(s.id)
   s.backingFile=stored;s.backingName=file.name;s.backingStart=0;s.backingEnd=null
   await save();s.newBacking=stored;drawSinging()
 }
@@ -1710,18 +2049,20 @@ function buildScorePayload(s){
     if(p.voiceClipId)item.voice=p.voiceClipId
     return item
   })
-  const score={bpm:Number(s.bpm),offset:Number(s.offset||0),defaultVoice:s.defaultClipId,voices:voicesMap,phrases,backingStart:Number(s.backingStart||0),backingGain:Number(s.backingGain??0.7),vocalGain:Number(s.vocalGain??1.0)}
+  const score={bpm:Number(s.bpm),offset:Number(s.offset||0),beatGrid:s.beatGrid,defaultVoice:s.defaultClipId,voices:voicesMap,phrases,backingStart:Number(s.backingStart||0),backingGain:Number(s.backingGain??0.7),vocalGain:Number(s.vocalGain??1.0)}
   if(s.backingEnd!=null&&s.backingEnd>score.backingStart)score.backingEnd=Number(s.backingEnd)
   return score
 }
 
 $('importScoreJson').onclick=()=>{
+  if($('songFileMenu'))$('songFileMenu').open=false
   const inp=document.createElement('input');inp.type='file';inp.accept='.json,application/json'
   inp.onchange=async()=>{
     const f=inp.files[0];if(!f)return
     try{
       const json=JSON.parse(await f.text())
       const s=song(),sd=singingData()
+      s.beatGrid=validBeatGrid(json.beatGrid)?json.beatGrid:undefined
       if(typeof json.bpm==='number')s.bpm=Math.max(30,Math.min(300,json.bpm))
       if(typeof json.offset==='number')s.offset=Math.max(0,json.offset)
       if(typeof json.backingGain==='number')s.backingGain=Math.max(0,Math.min(1,json.backingGain))
@@ -1743,6 +2084,7 @@ $('importScoreJson').onclick=()=>{
   inp.click()
 }
 $('exportScoreJson').onclick=()=>{
+  if($('songFileMenu'))$('songFileMenu').open=false
   const s=song()
   if(!singingData().clips.length&&!data.voices.length)return problem('Choose a voice first.')
   const blob=new Blob([JSON.stringify(buildScorePayload(s),null,2)],{type:'application/json'})
@@ -2130,16 +2472,7 @@ $('clipDialog').onclose=()=>{
   clipRecorder=null;releaseClipRec();stopTrimAudio();clipBuf=null;clipDecoded=null
 }
 $('deleteClipBtn').onclick=async()=>{
-  if(!editingClip||!confirm(`Delete clip “${editingClip.name}”?`))return
-  const id=editingClip.id
-  await api.singDeleteClip(id)
-  const sd=singingData()
-  sd.clips=sd.clips.filter(c=>c.id!==id)
-  for(const s of sd.songs){
-    if(s.defaultClipId===id)s.defaultClipId=sd.clips[0]?.id||null
-    for(const p of s.phrases)if(p.voiceClipId===id)p.voiceClipId=null
-  }
-  await save();$('clipDialog').close();drawSinging()
+  if(editingClip&&await trashClips([editingClip.id]))$('clipDialog').close()
 }
 $('clipForm').onsubmit=async e=>{
   e.preventDefault()
@@ -2185,7 +2518,26 @@ $('clipForm').onsubmit=async e=>{
 document.querySelectorAll('.close').forEach(el=>el.onclick=()=>el.closest('dialog').close())
 $('folder').onclick=()=>activeWorkspace==='singing'?api.singReveal():api.reveal()
 $('scope').onclick=()=>$('ranges').hidden=!$('ranges').hidden
-document.addEventListener('click',e=>{if(e.target!==$('scope'))$('ranges').hidden=true})
+document.addEventListener('click',e=>{
+  if(e.target!==$('scope'))$('ranges').hidden=true
+  const menu=$('songFileMenu')
+  if(menu?.open&&!menu.contains(e.target))menu.open=false
+})
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&activeWorkspace==='singing'&&selectingClips&&!changingClips&&!document.querySelector('dialog[open]')){
+    setClipSelectionMode(false)
+    $('selectClips').focus()
+    return
+  }
+  if(e.key==='Escape'&&$('songFileMenu')?.open){
+    $('songFileMenu').open=false
+    $('songFileMenu').querySelector('summary')?.focus()
+  }
+})
+if($('timingTools')){
+  $('timingTools').open=localStorage.getItem('edkest.timingTools')==='1'
+  $('timingTools').ontoggle=()=>localStorage.setItem('edkest.timingTools',$('timingTools').open?'1':'0')
+}
 document.querySelectorAll('[data-scope]').forEach(el=>el.onclick=()=>{
   scope=el.dataset.scope;$('generate').lastChild.textContent=scope==='chapter'?'Generate chapter':'Generate project'
 })
@@ -2261,7 +2613,7 @@ $('openHistory').onclick=async()=>{
   }
   $('history').showModal()
 }
-// Guided syllable recording dialog (solfege, core vowels, song's missing syllables)
+// Guided syllable recording dialog (solfege, English/Russian packs, vowels, profile, missing syllables, karaoke & phone import)
 const SOLFEGE_PACK=[
   {lyric:'do',midi:60,hint:'Hold a clear open “oh” on C4'},
   {lyric:'re',midi:62,hint:'Soft “r” into steady “eh” on D4'},
@@ -2271,6 +2623,8 @@ const SOLFEGE_PACK=[
   {lyric:'la',midi:69,hint:'Easy “l” into steady “ah” on A4'},
   {lyric:'ti',midi:71,hint:'Crisp “t” into bright “ee” on B4'},
 ]
+const ESSENTIALS_WORDS='the a I you me my we be so no go oh yeah love to and in it is on of up all your for that this can will now down one way day night time heart know see just like don\'t light new here there ev ry ing er ly na la da ba ma ha wa ya'.split(/\s+/)
+const RUSSIAN_WORDS=[...new Set('я ты мы он не на но да до по то те ты ме ня бе ве ла ли лю ра ре ро ка ко ни ой ай ей ё ю'.split(/\s+/))]
 const VOWELS_PACK=[
   {lyric:'ah',midi:null,hint:'Open, relaxed “ah” (as in father)'},
   {lyric:'eh',midi:null,hint:'Clear “eh” (as in bed)'},
@@ -2281,8 +2635,15 @@ const VOWELS_PACK=[
   {lyric:'na',midi:null,hint:'Soft “n” into open “ah”'},
   {lyric:'mm',midi:null,hint:'Steady nasal hum “mm”'},
 ]
-let gItems=[],gIdx=0,gDone=new Set(),gSkipped=new Set(),gGroup=null
+let gItems=[],gIdx=0,gDone=new Set(),gSkipped=new Set(),gGroup=null,createdGuidedSingerId=null
 let gStream=null,gRec=null,gCtx=null,gFrame=null,gCleaning=false,gCleanedBytes=null,gAudio=new Audio()
+let karaokeRunning=false,karaokeToken=0,karaokePhase='idle',karaokeToneCtx=null,karaokeMicStream=null,karaokeMicCtx=null,karaokeMicNode=null
+let phoneImporting=false,phoneImportToken=0
+
+if($('karaokeHeadphones')){
+  $('karaokeHeadphones').checked=localStorage.getItem('edkest.karaokeHeadphones')==='1'
+  $('karaokeHeadphones').onchange=()=>localStorage.setItem('edkest.karaokeHeadphones',$('karaokeHeadphones').checked?'1':'0')
+}
 
 function buildGuidedPack(kind){
   if(kind==='profile'){
@@ -2290,10 +2651,16 @@ function buildGuidedPack(kind){
     return VOWELS_PACK.slice(0,5).map(x=>({...x}))
   }
   if(kind==='solfege')return SOLFEGE_PACK.map(x=>({...x}))
+  if(kind==='essentials')return ESSENTIALS_WORDS.map(w=>({lyric:w,midi:60,hint:`Say “${w}” as it sounds in a song, on one comfortable note`}))
+  if(kind==='russian')return RUSSIAN_WORDS.map(w=>({lyric:w,midi:60,hint:`Пропойте «${w}» на одной удобной ноте`}))
   if(kind==='vowels')return VOWELS_PACK.map(x=>({...x}))
-  const existing=new Set(singingData().clips.filter(c=>(c.singerId||null)===($('guidedSinger').value||null)).map(c=>String(c.lyric||'').trim().toLowerCase()))
+  const selSinger=$('guidedSinger').value||null
+  const existing=new Set(singingData().clips.filter(c=>(c.singerId||null)===selSinger).map(c=>String(c.lyric||'').trim().toLowerCase()))
+  const s=song()
+  const own=s.phrases.filter(p=>(p.voiceClipId||s.defaultClipId||null)===selSinger)
+  const sourcePhrases=own.length?own:s.phrases
   const seen=new Set(),out=[]
-  for(const n of song().phrases.flatMap(p=>p.notes||[])){
+  for(const n of sourcePhrases.flatMap(p=>p.notes||[])){
     const clean=String(n.lyric||'').trim()
     if(!clean)continue
     const key=clean.toLowerCase()
@@ -2303,20 +2670,40 @@ function buildGuidedPack(kind){
   }
   return out
 }
-function playReferenceTone(midi){
+function stopKaraokeTone(){
+  if(karaokeToneCtx){karaokeToneCtx.close().catch(()=>{});karaokeToneCtx=null}
+}
+function playKaraokeTone(midi,duration=0.55){
+  stopKaraokeTone()
   const ctx=new AudioContext()
-  const freq=440*Math.pow(2,(Math.max(40,Math.min(81,midi))-69)/12)
+  karaokeToneCtx=ctx
+  const freq=440*Math.pow(2,(Math.max(36,Math.min(93,midi))-69)/12)
   const osc1=ctx.createOscillator(),osc2=ctx.createOscillator(),g1=ctx.createGain(),g2=ctx.createGain(),master=ctx.createGain()
   osc1.frequency.value=freq;osc2.frequency.value=freq*2
   g1.gain.value=0.25;g2.gain.value=0.055
   const now=ctx.currentTime
   master.gain.setValueAtTime(0,now)
   master.gain.linearRampToValueAtTime(1,now+0.025)
-  master.gain.setValueAtTime(1,now+0.50)
-  master.gain.linearRampToValueAtTime(0,now+0.55)
+  master.gain.setValueAtTime(1,now+Math.max(0.05,duration-0.05))
+  master.gain.linearRampToValueAtTime(0,now+duration)
   osc1.connect(g1).connect(master);osc2.connect(g2).connect(master);master.connect(ctx.destination)
-  osc1.start(now);osc2.start(now);osc1.stop(now+0.56);osc2.stop(now+0.56)
-  setTimeout(()=>ctx.close().catch(()=>{}),700)
+  osc1.start(now);osc2.start(now);osc1.stop(now+duration+0.02);osc2.stop(now+duration+0.02)
+  setTimeout(()=>{if(karaokeToneCtx===ctx){ctx.close().catch(()=>{});karaokeToneCtx=null}},Math.round((duration+0.15)*1000))
+}
+function playReferenceTone(midi){playKaraokeTone(midi,0.55)}
+function releaseKaraokeMic(){
+  if(karaokeMicNode){try{karaokeMicNode.disconnect()}catch{}karaokeMicNode.onaudioprocess=null;karaokeMicNode=null}
+  if(karaokeMicStream){karaokeMicStream.getTracks().forEach(t=>t.stop());karaokeMicStream=null}
+  if(karaokeMicCtx){karaokeMicCtx.close().catch(()=>{});karaokeMicCtx=null}
+}
+function stopKaraoke(){
+  karaokeToken++
+  karaokeRunning=false
+  karaokePhase='idle'
+  stopKaraokeTone()
+  releaseKaraokeMic()
+  if($('karaokeDot'))$('karaokeDot').hidden=true
+  if($('karaokeHold'))$('karaokeHold').style.setProperty('--p','0%')
 }
 function clearGuidedPreview(){
   gAudio.pause();gCleanedBytes=null
@@ -2326,16 +2713,31 @@ function clearGuidedPreview(){
 function updateGuidedNewSingerUI(){
   $('guidedNewSingerWrap').hidden=$('guidedSinger').value!==NEW_SINGER_VALUE
 }
+function setKaraokeCardState(statusText,fail=false){
+  if($('karaokeStatus')){
+    $('karaokeStatus').textContent=statusText
+    $('karaokeStatus').classList.toggle('fail',!!fail)
+  }
+}
 function applyGuidedModeUI(){
   const isLong=guidedCaptureMode==='long'
-  document.querySelectorAll('[data-guided-mode]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.guidedMode===guidedCaptureMode)))
-  $('guidedTitle').textContent=isLong?'Record a singer sample':'Guided syllable recording'
-  $('guidedPackWrap').hidden=isLong
-  $('guidedNameWrap').hidden=isLong
+  const isKaraoke=!renderClip&&guidedCaptureMode==='karaoke'
+  document.querySelectorAll('[data-guided-mode]').forEach(b=>{
+    b.setAttribute('aria-selected',String(b.dataset.guidedMode===guidedCaptureMode))
+    b.disabled=gRec?.state==='recording'||gCleaning||karaokeRunning||phoneImporting
+  })
+  $('guidedTitle').textContent=isLong?'Record a singer sample':'Record a voice'
+  $('guidedPackWrap').hidden=isLong||!!renderClip
+  $('guidedNameWrap').hidden=isLong||isKaraoke||!!renderClip
   $('guidedLongSection').hidden=!isLong
   $('guidedSyllablesSection').hidden=isLong
-  $('guidedAutoWrap').hidden=isLong
-  $('guidedSkip').hidden=isLong
+  $('karaokeSection').hidden=!isKaraoke
+  $('guidedBody').hidden=isLong||isKaraoke
+  $('guidedAutoWrap').hidden=isLong||isKaraoke||!!renderClip
+  $('guidedCapture').hidden=isKaraoke
+  $('guidedSkip').hidden=isLong||isKaraoke||!!renderClip
+  $('karaokeStartBtn').hidden=!isKaraoke
+  $('importPhoneBtn').hidden=!isKaraoke
   $('guidedSaveLong').hidden=!isLong
   $('guidedSaveLongContinue').hidden=!isLong
   if(isLong){
@@ -2344,16 +2746,20 @@ function applyGuidedModeUI(){
     $('guidedSaveNext').hidden=true;$('guidedStatusRow').hidden=true
     $('guidedSaveLong').disabled=!guidedLongBuf
     $('guidedSaveLongContinue').disabled=!guidedLongBuf
+    $('guidedCapture').disabled=false
     $('guidedCapture').innerHTML=gRec?.state==='recording'?'■ Stop':(guidedLongBuf?'<span class="dot"></span>Record again':'<span class="dot"></span>Start recording')
     fillSingerSelect($('guidedSinger'),$('guidedSinger').value||song().defaultClipId,{allowUnassigned:false,allowNew:true})
   }else{
-    fillSingerSelect($('guidedSinger'),$('guidedSinger').value||song().defaultClipId,{allowUnassigned:true,allowNew:true})
+    if(!renderClip)fillSingerSelect($('guidedSinger'),$('guidedSinger').value,{allowUnassigned:true,allowNew:true})
     renderGuided()
   }
   updateGuidedNewSingerUI()
 }
 document.querySelectorAll('[data-guided-mode]').forEach(btn=>btn.onclick=()=>{
-  if(gRec?.state==='recording'||gCleaning)return
+  if(gRec?.state==='recording'||gCleaning||karaokeRunning||phoneImporting)return
+  stopKaraoke()
+  clearGuidedPreview()
+  $('guidedError').hidden=true
   guidedCaptureMode=btn.dataset.guidedMode
   applyGuidedModeUI()
 })
@@ -2365,10 +2771,10 @@ api.onSingNeedClip(request=>{
   if(!singRendering||singStopping)return
   if($('guidedDialog').open){api.singStop().catch(problem);return}
   renderClip=request
-  stopClipPlayback();stopTrimAudio();ref.pause();$('player').pause()
+  stopClipPlayback();stopTrimAudio();stopKaraoke();ref.pause();$('player').pause()
   guidedCaptureMode='syllables'
   clearGuidedPreview()
-  gItems=[request];gIdx=0;gDone=new Set();gSkipped=new Set();gGroup=uid()
+  gItems=[request];gIdx=0;gDone=new Set();gSkipped=new Set();gGroup=uid();createdGuidedSingerId=null
   $('guidedError').hidden=true
   fillSingerSelect($('guidedSinger'),request.voice,{allowUnassigned:false,allowNew:false})
   applyGuidedModeUI()
@@ -2384,18 +2790,73 @@ api.onSingNeedClip(request=>{
 })
 function renderGuided(){
   const profile=$('guidedPack').value==='profile'
-  $('guidedPack').disabled=gCleaning||gRec?.state==='recording'
-  $('guidedSinger').disabled=!!renderClip||$('guidedPack').disabled||!!gCleanedBytes
-  $('guidedIntro').textContent=profile?'Select a Narration voice with a transcribed reading. Sing each vowel for 1–2 seconds on a comfortable steady pitch.':'Say each syllable steadily. Silence and low rumble are trimmed automatically.'
+  const isKaraoke=!renderClip&&guidedCaptureMode==='karaoke'
+  const locked=gCleaning||gRec?.state==='recording'||karaokeRunning||phoneImporting
+  $('guidedPack').disabled=locked
+  $('guidedSinger').disabled=!!renderClip||locked||!!gCleanedBytes
+  $('karaokeOctave').disabled=karaokeRunning||phoneImporting
+  $('karaokePass').disabled=karaokeRunning||phoneImporting
+  $('karaokeHeadphones').disabled=karaokeRunning||phoneImporting
+  $('importPhoneBtn').disabled=karaokeRunning||phoneImporting
+  $('guidedIntro').textContent=isKaraoke
+    ?'Hands-free: hear the note, sing it, and each close-enough take is saved as a clip.'
+    :(profile?'Select a Narration voice with a transcribed reading. Sing each vowel for 1–2 seconds on a comfortable steady pitch.':'Say each syllable steadily. Silence and low rumble are trimmed automatically.')
   const pills=$('guidedProgress')
   pills.replaceChildren(...gItems.map((item,i)=>{
     const b=document.createElement('button');b.type='button'
     b.className='guided-pill'+(i===gIdx?' current':(gDone.has(i)?' done':''))
     b.textContent=(gDone.has(i)?'✓ ':'')+item.lyric
-    b.onclick=()=>{if(gRec?.state==='recording'||gCleaning)return;gIdx=i;clearGuidedPreview();renderGuided()}
+    b.onclick=()=>{if(locked)return;gIdx=i;clearGuidedPreview();renderGuided()}
     return b
   }))
   const cur=gItems[gIdx]
+  if(isKaraoke){
+    const allDone=gItems.length>0&&gDone.size>=gItems.length
+    $('karaokeSection').hidden=false
+    $('guidedBody').hidden=gItems.length>0&&!allDone
+    if(!gItems.length){
+      $('karaokeCard').hidden=true
+      $('guidedBody').hidden=false
+      $('guidedStep').textContent='No items'
+      $('guidedTarget').textContent='—'
+      $('guidedHint').textContent=$('guidedPack').value==='songMissing'?'Your song has no missing syllable clips.':'Choose a singer with a transcribed Narration reading first.'
+      $('guidedToneBtn').hidden=true
+      $('guidedSwitchLongBtn').hidden=$('guidedPack').value!=='profile'
+      $('karaokeStartBtn').hidden=true
+      $('guidedClose').textContent='Close'
+      return
+    }
+    if(allDone||!cur){
+      $('karaokeCard').hidden=true
+      $('guidedBody').hidden=false
+      $('guidedStep').textContent='Complete'
+      $('guidedTarget').textContent='Done'
+      $('guidedHint').textContent=profile?'Enable Use sung vowels in the song to blend matching sustained vowels.':`Saved ${gDone.size} syllable clip${gDone.size===1?'':'s'} as one singer group.`
+      $('guidedToneBtn').hidden=true;$('guidedSwitchLongBtn').hidden=true
+      $('karaokeStartBtn').hidden=true
+      $('guidedClose').textContent='Done'
+      return
+    }
+    $('karaokeCard').hidden=false
+    $('guidedBody').hidden=true
+    $('karaokeStartBtn').hidden=false
+    $('karaokeStartBtn').disabled=phoneImporting
+    $('karaokeStartBtn').textContent=karaokeRunning?'Stop':(gDone.size?'Continue':'Start karaoke')
+    $('karaokeStep').textContent=`${gIdx+1} of ${gItems.length}`
+    $('karaokeHold').textContent=holdText(cur.lyric)
+    if(!karaokeRunning)$('karaokeHold').style.setProperty('--p','0%')
+    $('karaokeHint').textContent=cur.hint
+    const shift=Number($('karaokeOctave').value)||0
+    const targetMidi=cur.midi==null?null:cur.midi+shift
+    $('karaokeNote').hidden=targetMidi==null
+    $('karaokeMeter').hidden=targetMidi==null
+    if(targetMidi!=null)$('karaokeNote').textContent=`Note ${midiName(targetMidi)}`
+    if(!karaokeRunning)setKaraokeCardState('Press Start karaoke and sing each one when the bar moves.',false)
+    $('guidedClose').textContent='Close'
+    return
+  }
+  $('karaokeSection').hidden=true
+  $('guidedBody').hidden=false
   if(!gItems.length){
     $('guidedStep').textContent='No items'
     $('guidedTarget').textContent='—'
@@ -2429,10 +2890,12 @@ function renderGuided(){
   $('guidedCapture').innerHTML=gRec?.state==='recording'?'■ Stop':(gCleanedBytes?'<span class="dot"></span>Re-record':'<span class="dot"></span>Start recording')
 }
 function resetGuided(){
+  stopKaraoke()
   clearGuidedPreview()
   gItems=buildGuidedPack($('guidedPack').value)
   gIdx=0;gDone=new Set();gSkipped=new Set();gGroup=uid()
   $('guidedError').hidden=true;$('guidedError').textContent=''
+  $('karaokeNoteMsg').hidden=true;$('karaokeNoteMsg').textContent=''
   renderGuided()
 }
 function advanceGuided(){
@@ -2467,6 +2930,7 @@ async function saveGuidedCurrent(){
   if(targetSingerId===NEW_SINGER_VALUE){
     const created=addCustomSinger($('guidedNewSingerName').value)
     targetSingerId=created.id
+    createdGuidedSingerId=created.id
     fillSingerSelect($('guidedSinger'),created.id,{allowUnassigned:true,allowNew:true})
     $('guidedNewSingerName').value='';updateGuidedNewSingerUI()
   }
@@ -2479,6 +2943,283 @@ async function saveGuidedCurrent(){
   clearGuidedPreview()
   drawSinging()
   advanceGuided()
+}
+async function startKaraoke(){
+  if(karaokeRunning){stopKaraoke();renderGuided();return}
+  if(phoneImporting||!gItems.length)return
+  $('guidedError').hidden=true;$('guidedError').textContent=''
+  $('karaokeNoteMsg').hidden=true;$('karaokeNoteMsg').textContent=''
+  let targetSingerId=$('guidedSinger').value||null
+  if(targetSingerId===NEW_SINGER_VALUE){
+    const cleanName=$('guidedNewSingerName').value.trim()
+    if(!cleanName){$('guidedError').textContent='Enter a name for the new singer.';$('guidedError').hidden=false;return}
+    const created=addCustomSinger(cleanName)
+    targetSingerId=created.id
+    createdGuidedSingerId=created.id
+    fillSingerSelect($('guidedSinger'),created.id,{allowUnassigned:true,allowNew:true})
+    $('guidedNewSingerName').value='';updateGuidedNewSingerUI()
+  }
+  const mine=++karaokeToken
+  const stopped=()=>mine!==karaokeToken||!$('guidedDialog').open
+  const wait=ms=>new Promise(r=>setTimeout(r,ms))
+  try{
+    if(!await api.permission())throw Error('Allow microphone access in System Settings → Privacy & Security, then restart Studio.')
+    if(stopped())return
+    karaokeMicStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}})
+    if(stopped()){releaseKaraokeMic();return}
+    karaokeMicCtx=new AudioContext()
+    await karaokeMicCtx.resume()
+  }catch(err){
+    releaseKaraokeMic()
+    $('karaokeNoteMsg').textContent=String(err.message||err)
+    $('karaokeNoteMsg').hidden=false
+    return
+  }
+  karaokeRunning=true
+  const pack=gItems,kind=$('guidedPack').value,group=gGroup
+  const prefix=$('guidedName').value.trim()||'Guided'
+  const shift=Number($('karaokeOctave').value)||0
+  const tolerance=Number($('karaokePass').value)||60
+  const headphones=Boolean($('karaokeHeadphones').checked)
+  let queue=pack.map((_,i)=>i).filter(i=>!gDone.has(i))
+  let misses=0,silent=0
+  applyGuidedModeUI()
+  try{
+    while(queue.length&&!stopped()){
+      const idx=queue[0]
+      gIdx=idx
+      const item=pack[idx]
+      const targetMidi=item.midi==null?null:item.midi+shift
+      karaokePhase='listen'
+      renderGuided()
+      $('karaokeHold').style.setProperty('--p','0%')
+      $('karaokeDot').hidden=true
+      setKaraokeCardState('Listen…',false)
+      if(targetMidi!=null)playKaraokeTone(targetMidi,0.9)
+      await wait(1200)
+      if(stopped())break
+      stopKaraokeTone()
+
+      // Record 2.5 s raw PCM from microphone
+      const chunks=[]
+      const source=karaokeMicCtx.createMediaStreamSource(karaokeMicStream)
+      const mute=karaokeMicCtx.createGain();mute.gain.value=0
+      karaokeMicNode=karaokeMicCtx.createScriptProcessor(2048,1,1)
+      karaokeMicNode.onaudioprocess=e=>{chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))}
+      source.connect(karaokeMicNode);karaokeMicNode.connect(mute);mute.connect(karaokeMicCtx.destination)
+
+      karaokePhase='sing'
+      setKaraokeCardState('Sing and hold it',false)
+      if(targetMidi!=null&&headphones)playKaraokeTone(targetMidi,2.0)
+      const began=performance.now(),lengthMs=2500
+      while(performance.now()-began<lengthMs&&!stopped()){
+        await wait(60)
+        if(stopped())break
+        const pct=Math.min(100,((performance.now()-began)/lengthMs)*100)
+        $('karaokeHold').style.setProperty('--p',pct.toFixed(1)+'%')
+        if(targetMidi!=null&&chunks.length>=1){
+          const tail=chunks.length>=2?Float32Array.from([...chunks[chunks.length-2],...chunks[chunks.length-1]]):chunks[chunks.length-1]
+          const lp=livePitch(tail,karaokeMicCtx.sampleRate)
+          if(lp!=null){
+            const off=pitchOffset(lp,targetMidi)
+            const clamped=Math.max(-2,Math.min(2,off))
+            $('karaokeDot').hidden=false
+            $('karaokeDot').style.left=(50+clamped*25)+'%'
+            $('karaokeDot').classList.toggle('on-pitch',Math.abs(off)<=0.6)
+          }else{
+            $('karaokeDot').hidden=true
+          }
+        }
+      }
+      source.disconnect()
+      if(karaokeMicNode){karaokeMicNode.disconnect();karaokeMicNode.onaudioprocess=null;karaokeMicNode=null}
+      stopKaraokeTone()
+      if(stopped())break
+
+      const totalLen=chunks.reduce((sum,c)=>sum+c.length,0)
+      const samples=new Float32Array(totalLen)
+      let pos=0
+      for(const c of chunks){samples.set(c,pos);pos+=c.length}
+      const rate=karaokeMicCtx.sampleRate
+
+      karaokePhase='checking'
+      $('karaokeDot').hidden=true
+      setKaraokeCardState('Checking…',false)
+      let result=gradeTake(samples,rate,targetMidi,tolerance)
+      if(result.passed){
+        try{
+          const rawWav=encodeMonoWav(samples,rate)
+          const cleaned=await api.singCleanClip(rawWav)
+          if(stopped())break
+          if(kind==='profile'&&!(cleaned.voicedSeconds>=0.5)){
+            result={passed:false,silent:false,message:'Hold the vowel a little longer.'}
+          }else{
+            const id=await api.singSaveClip(new Uint8Array(cleaned.bytes))
+            if(stopped())break
+            singingData().clips.push({
+              id,
+              name:`${prefix} · ${item.lyric}`,
+              lyric:kind==='profile'?'sustain-'+item.lyric:item.lyric,
+              groupId:group,
+              singerId:targetSingerId,
+              transcript:item.lyric
+            })
+            await saveClipsChecked()
+            if(stopped())break
+            gDone.add(idx);gSkipped.delete(idx)
+            drawSinging()
+          }
+        }catch(err){
+          result={passed:false,silent:false,message:String(err.message||err)}
+        }
+      }
+      if(stopped())break
+      karaokePhase='result'
+      setKaraokeCardState(result.message,!result.passed)
+      silent=result.silent?silent+1:0
+      if(result.passed){
+        queue.shift()
+        misses=0
+        if(gDone.size>=pack.length)gIdx=pack.length
+      }else{
+        misses++
+        if(misses>=3&&queue.length>1){queue.push(queue.shift());misses=0}
+      }
+      await wait(result.passed?700:1500)
+      if(stopped())break
+      if(silent>=3){
+        $('karaokeNoteMsg').textContent="Paused because I couldn't hear anything. Check the microphone, then start again."
+        $('karaokeNoteMsg').hidden=false
+        break
+      }
+    }
+  }finally{
+    if(mine===karaokeToken){
+      stopKaraoke()
+      applyGuidedModeUI()
+    }
+  }
+}
+async function importPhoneFile(file){
+  if(!file||phoneImporting||karaokeRunning)return
+  $('guidedError').hidden=true;$('guidedError').textContent=''
+  const sel=$('guidedSinger').value
+  const creatingNew=sel===NEW_SINGER_VALUE
+  const newName=$('guidedNewSingerName').value.trim()
+  if(creatingNew&&!newName){
+    $('guidedError').textContent='Enter a name for the new singer.';$('guidedError').hidden=false;return
+  }
+  const mine=++phoneImportToken
+  const cancelled=()=>mine!==phoneImportToken||!$('guidedDialog').open
+  phoneImporting=true
+  $('phoneImportStatus').hidden=false
+  $('phoneImportStatus').textContent='Reading the recording…'
+  renderGuided()
+  try{
+    const bytes=new Uint8Array(await file.arrayBuffer())
+    if(cancelled())return
+    const parsed=await api.singReadPhone({bytes,name:file.name})
+    if(cancelled())return
+    let singerId=creatingNew?null:(sel||null)
+    const notes=[]
+    const reading=parsed.takes.find(t=>t.kind==='reading')
+    if(reading){
+      if(singerId&&data.voices.some(v=>v.id===singerId)){
+        notes.push("Kept the singer's existing voice sample.")
+      }else{
+        try{
+          const saved=await saveLongerSingerSample({
+            targetSingerId:singerId,
+            newName:singerId?null:newName,
+            text:reading.text||'',
+            wavBuf:new Uint8Array(reading.wav)
+          })
+          if(cancelled())return
+          singerId=saved.id
+          createdGuidedSingerId=saved.id
+          notes.push('Saved the reading as the voice sample.')
+        }catch{
+          notes.push("The reading couldn't be saved.")
+        }
+      }
+    }
+    if(!singerId&&creatingNew){
+      const created=addCustomSinger(newName)
+      singerId=created.id
+      createdGuidedSingerId=created.id
+    }
+    if(singerId){
+      fillSingerSelect($('guidedSinger'),singerId,{allowUnassigned:true,allowNew:true})
+      $('guidedNewSingerName').value='';updateGuidedNewSingerUI()
+    }
+    const clips=parsed.takes.filter(t=>t.kind!=='reading')
+    const prefix=$('guidedName').value.trim()||'Phone'
+    const group=uid()
+    let savedCount=0
+    for(let i=0;i<clips.length;i++){
+      if(cancelled())return
+      $('phoneImportStatus').textContent=`Cleaning ${i+1} of ${clips.length}…`
+      const take=clips[i]
+      let cleaned
+      try{
+        cleaned=await api.singCleanClip(new Uint8Array(take.wav))
+      }catch(err){
+        notes.push(`Skipped ${take.lyric}: ${err.message||err}`)
+        continue
+      }
+      if(cancelled())return
+      const id=await api.singSaveClip(new Uint8Array(cleaned.bytes))
+      let saved=false
+      try{
+        if(cancelled())return
+        singingData().clips.push({
+          id,
+          name:`${prefix} · ${take.lyric}`,
+          lyric:take.lyric,
+          groupId:group,
+          singerId,
+          transcript:take.lyric
+        })
+        await saveClipsChecked()
+        saved=true
+        savedCount++
+      }finally{
+        if(!saved){
+          const sd=singingData()
+          sd.clips=sd.clips.filter(c=>c.id!==id)
+          await api.singDeleteClip(id)
+        }
+      }
+    }
+    if(cancelled())return
+    notes.unshift(`Imported ${savedCount} of ${clips.length} clips.`)
+    $('phoneImportStatus').textContent=notes.join(' ')
+    draw();drawSinging()
+  }catch(err){
+    if(!cancelled()){
+      $('phoneImportStatus').hidden=true
+      $('guidedError').textContent=String(err.message||err)
+      $('guidedError').hidden=false
+    }
+  }finally{
+    if(mine===phoneImportToken){
+      phoneImporting=false
+      applyGuidedModeUI()
+    }
+  }
+}
+$('karaokeStartBtn').onclick=()=>startKaraoke()
+$('karaokeOctave').onchange=()=>{if(!karaokeRunning)renderGuided()}
+$('importPhoneBtn').onclick=()=>{
+  if(karaokeRunning||phoneImporting)return
+  if($('guidedSinger').value===NEW_SINGER_VALUE&&!$('guidedNewSingerName').value.trim()){
+    $('guidedError').textContent='Enter a name for the new singer.';$('guidedError').hidden=false;return
+  }
+  $('phoneFile').click()
+}
+$('phoneFile').onchange=e=>{
+  const f=e.target.files[0];e.target.value=''
+  if(f)importPhoneFile(f)
 }
 async function saveGuidedLong(continueToSyllables){
   if(!guidedLongBuf)return
@@ -2498,7 +3239,7 @@ async function saveGuidedLong(continueToSyllables){
     $('guidedLongWarning').hidden=true
     draw();drawSinging()
     if(continueToSyllables){
-      guidedCaptureMode='syllables'
+      guidedCaptureMode='karaoke'
       fillSingerSelect($('guidedSinger'),voice.id,{allowUnassigned:true,allowNew:true})
       resetGuided();applyGuidedModeUI()
     }else{
@@ -2514,27 +3255,32 @@ function releaseGuidedRec(){
   cancelAnimationFrame(gFrame);gStream?.getTracks().forEach(t=>t.stop());gStream=null
   gCtx?.close();gCtx=null;$('guidedMeter').hidden=true
 }
-$('guidedClips').onclick=()=>{
-  stopClipPlayback();stopTrimAudio();ref.pause();$('player').pause()
-  guidedCaptureMode='syllables'
-  guidedLongBuf=null;guidedLongDecoded=null
+function openGuidedModal({pack=null,singerId=undefined}={}){
+  stopClipPlayback();stopTrimAudio();stopKaraoke();ref.pause();$('player').pause()
+  guidedCaptureMode='karaoke'
+  guidedLongBuf=null;guidedLongDecoded=null;createdGuidedSingerId=null
   $('guidedNewSingerName').value=''
   $('guidedPromptSelect').value='0'
   $('guidedReadingText').value=READING_PROMPTS[0]
   $('guidedLongTrimmerHost').hidden=true;$('guidedLongTrimmerHost').replaceChildren()
   $('guidedLongWarning').hidden=true
-  fillSingerSelect($('guidedSinger'),song().defaultClipId||allSingers()[0]?.id||NEW_SINGER_VALUE,{allowUnassigned:true,allowNew:true})
+  $('phoneImportStatus').hidden=true;$('phoneImportStatus').textContent=''
+  if(pack)$('guidedPack').value=pack
+  const targetSinger=singerId!==undefined?(singerId||''):(song().defaultClipId||allSingers()[0]?.id||NEW_SINGER_VALUE)
+  fillSingerSelect($('guidedSinger'),targetSinger,{allowUnassigned:true,allowNew:true})
   resetGuided()
   applyGuidedModeUI()
   $('guidedDialog').showModal()
 }
+$('guidedClips').onclick=()=>openGuidedModal()
 $('guidedPack').onchange=resetGuided
 $('guidedSinger').onfocus=()=>{ $('guidedSinger').dataset.previous=$('guidedSinger').value }
 $('guidedSinger').onchange=()=>{
   updateGuidedNewSingerUI()
   if(guidedCaptureMode==='long')return
   if(!['profile','songMissing'].includes($('guidedPack').value))return
-  if(gRec?.state==='recording'||gCleaning||gCleanedBytes){$('guidedSinger').value=$('guidedSinger').dataset.previous||''; updateGuidedNewSingerUI(); $('guidedError').textContent='Finish or save the current recording before changing singer.'; $('guidedError').hidden=false;return}
+  if($('guidedSinger').value&&$('guidedSinger').value===createdGuidedSingerId){createdGuidedSingerId=null;return}
+  if(gRec?.state==='recording'||gCleaning||gCleanedBytes||karaokeRunning){$('guidedSinger').value=$('guidedSinger').dataset.previous||''; updateGuidedNewSingerUI(); $('guidedError').textContent='Finish or save the current recording before changing singer.'; $('guidedError').hidden=false;return}
   resetGuided()
 }
 $('guidedToneBtn').onclick=()=>{const cur=gItems[gIdx];if(cur?.midi!=null)playReferenceTone(cur.midi)}
@@ -2628,6 +3374,8 @@ $('guidedCapture').onclick=async()=>{
   }catch(err){releaseGuidedRec();$('guidedError').textContent=String(err.message||err);$('guidedError').hidden=false}
 }
 $('guidedDialog').onclose=()=>{
+  stopKaraoke()
+  phoneImportToken++;phoneImporting=false
   if(renderClip){
     const request=renderClip
     renderClip=null

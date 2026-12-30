@@ -126,6 +126,11 @@ final class MicCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []
     private(set) var rate = 48000.0
+    private var started: UInt64?
+    /// Host time of the first sample, for lining a take up with playback.
+    var firstHostTime: UInt64? { lock.lock(); defer { lock.unlock() }; return started }
+    var isRunning: Bool { engine.isRunning }
+    var inputLatency: Double { engine.inputNode.presentationLatency }
 
     func start() throws {
         let input = engine.inputNode
@@ -134,9 +139,13 @@ final class MicCapture: @unchecked Sendable {
             throw NSError(domain: "Narrator", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone found."])
         }
         rate = format.sampleRate
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
             guard let self, let data = buffer.floatChannelData?[0] else { return }
             self.lock.lock()
+            if self.started == nil && when.isHostTimeValid {
+                let elapsed = AVAudioTime.hostTime(forSeconds: Double(self.samples.count) / self.rate)
+                self.started = when.hostTime - min(when.hostTime, elapsed)
+            }
             self.samples.append(contentsOf: UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
             self.lock.unlock()
         }
@@ -155,6 +164,13 @@ final class MicCapture: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return samples
     }
+}
+
+/// Makes sample zero the moment `lead` seconds into the recording: trims a positive lead, pads a negative one.
+func alignTake(_ samples: [Float], rate: Double, lead: Double) -> [Float] {
+    let shift = Int((lead * rate).rounded())
+    if shift >= 0 { return Array(samples.dropFirst(shift)) }
+    return [Float](repeating: 0, count: -shift) + samples
 }
 
 // A recording made with web/karaoke.html: one mono WAV whose "edks" chunk lists the takes.

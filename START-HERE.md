@@ -38,3 +38,13 @@ The helper prints a task directory under the ignored `.team/` folder. Inspect re
 Codex should compare the recorded base with HEAD, inspect the full patch and status, run `git apply --check` before applying selected changes, then rebuild and retest. A retained worktree can be inspected with `git worktree list`. Preserve the work before cleaning it up. Do not delete the whole .team folder while Git still has linked checkouts there.
 
 The first priority is a passing Mac build for both clients. Voice quality and public release are separate milestones.
+
+## Parallel issue work
+
+Check existing issue comments and worktrees before starting. Post a claim with the scope and branch, then use an isolated checkout for each assignment. Codex reviews the patch and runs independent checks. Record results on the issue and link the PR. Use a separate closing line for each resolved issue, such as `Closes #9`. See [the team rules](AGENTS.md) for merge approval and partial fixes.
+
+Keep hands-on test builds in unique folders under `.team/eddie-builds/`. Check the local owner checklist before building or cleaning up. Preserve each linked app until the owner completes the checks or releases the build.
+
+## Optional Antigravity review
+
+With team authorization, run `node tools/agy.mjs review` from a clean, reviewed public-source checkpoint. For work in progress, prepare a separate sanitized snapshot first. Keep prior assessments out of independent review snapshots. The helper uses plan mode in a sandboxed detached worktree. It records the base, prompt, response, diagnostics, status and patch under `.team/`. Inspect those files and reproduce findings before acting. Unexpected edits leave the checkout for inspection. This helper supports review only and neither app requires agy.

@@ -422,6 +422,7 @@ func songRenderFingerprint(_ song: SongProject) -> Int {
     hasher.combine(song.useSungVowels ?? false)
     hasher.combine(song.preferPhrases ?? false)
     hasher.combine(song.bpm)
+    hasher.combine(song.beatGrid)
     hasher.combine(song.offset)
     hasher.combine(song.backingFile)
     hasher.combine(song.backingStart)
@@ -473,6 +474,7 @@ struct SongNote: Codable, Identifiable, Hashable {
     var beats: Double = 1
     var midi: Int = 60
     var lyric: String = ""
+    var userEdited: Bool? = nil
 }
 
 struct SongPhrase: Codable, Identifiable, Hashable {
@@ -525,7 +527,6 @@ struct SongProject: Codable, Identifiable, Hashable {
         let song = self
         if song.bpm < 30 || song.bpm > 300 { return "Tempo must be between 30 and 300 BPM." }
         var prevEnd = 0.0
-        let scale = 60.0 / max(30, min(300, song.bpm))
         let hasAny = song.phrases.flatMap(\.notes).isEmpty == false
         if !hasAny { return "Add at least one note." }
         for phrase in song.phrases {
@@ -533,8 +534,8 @@ struct SongProject: Codable, Identifiable, Hashable {
                 if note.lyric.trimmingCharacters(in: .whitespaces).isEmpty {
                     return "Each note needs a lyric syllable."
                 }
-                let start = song.offset + note.beat * scale
-                let dur = note.beats * scale
+                let start = song.offset + seconds(at: note.beat)
+                let dur = seconds(at: note.beat + note.beats) - seconds(at: note.beat)
                 if dur < 0.09999 || dur > 12.00001 { return "“\(note.lyric)” needs a length of 0.1–12 seconds. Use Fit timing." }
                 if start < prevEnd - 0.00001 { return "“\(note.lyric)” starts too early at beat \(note.beat). Use Fit timing." }
                 prevEnd = start + dur
@@ -550,6 +551,30 @@ struct SongProject: Codable, Identifiable, Hashable {
     var id = UUID()
     var title = ""
     var bpm: Double = 90
+    var beatGrid: [Double]?
+
+    func seconds(at beat: Double) -> Double {
+        guard let grid = beatGrid, grid.count >= 2 else { return beat * 60 / max(30, bpm) }
+        let i = Int(max(0, min(Double(grid.count - 2), beat.rounded(.down))))
+        return grid[i] + (beat - Double(i)) * (grid[i+1] - grid[i])
+    }
+
+    func beat(at seconds: Double) -> Double {
+        guard let grid = beatGrid, grid.count >= 2 else { return seconds * max(30, bpm) / 60 }
+        var low = 0, high = grid.count - 1
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if grid[mid] <= seconds { low = mid } else { high = mid }
+        }
+        return Double(low) + (seconds - grid[low]) / (grid[high] - grid[low])
+    }
+
+    static func validGrid(_ value: Any?) -> [Double]? {
+        guard let grid = value as? [Double], grid.count >= 2, grid.first == 0,
+              grid.allSatisfy({ $0.isFinite }), zip(grid, grid.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
+        return grid
+    }
+
     var offset: Double = 0
     var instrumentals: [InstrumentalArea]?
     var useSungVowels: Bool?
@@ -563,6 +588,9 @@ struct SongProject: Codable, Identifiable, Hashable {
     var vocalGain: Double = 1.0
     var defaultClipID: UUID?
     var lyrics: String?
+    var keyName: String? = nil
+    var chordsText: String? = nil
+    var melodyVariation: Int? = nil
     var fittedLyrics: String?
     var suggestedPitch: Int?
     var phrases: [SongPhrase] = [SongPhrase()]
@@ -655,6 +683,7 @@ final class Store: ObservableObject {
     @Published var singingStopping = false
     @Published var seedVCRefining = false
     @Published var seedVC = SeedVCConfig() { didSet { saveSeedVCConfig() } }
+    var clipSelectionFocused = false
     @Published var activeSingingArea: SingingArea = .melody
     @Published var selectedClipID: UUID? = nil
     @Published var sequentialClipPlayback = false
@@ -1143,14 +1172,29 @@ final class Store: ObservableObject {
         return voice
     }
 
-    func detectMelody() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.audio]
-        panel.message = "Choose an isolated guide vocal aligned with the backing track."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    /// Reads a guide from `recorded` (a temporary take, removed afterwards), or asks for a file.
+    func detectMelody(from recorded: URL? = nil) {
+        let url: URL
+        if let recorded {
+            url = recorded
+        } else {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.audio]
+            panel.message = "Choose an isolated guide vocal aligned with the backing track."
+            guard panel.runModal() == .OK, let chosen = panel.url else { return }
+            url = chosen
+        }
         let song = currentSong
-        engine.send("melody", ["source": url.path, "bpm": song.bpm, "offset": song.offset]) { [weak self] event in
-            guard let self, self.currentSong == song else { return }
+        engine.send("melody", ["source": url.path, "bpm": song.bpm, "offset": song.offset, "beatGrid": song.beatGrid ?? []]) { [weak self] event in
+            defer { if let recorded { try? FileManager.default.removeItem(at: recorded) } }
+            guard let self else { return }
+            let current = self.currentSong
+            guard current.id == song.id, current.backingFile == song.backingFile,
+                  current.backingStart == song.backingStart, current.bpm == song.bpm,
+                  current.offset == song.offset, current.beatGrid == song.beatGrid else {
+                self.problem = "The song or its timing changed during analysis. Import the guide again."
+                return
+            }
             guard let phrases = event.data["phrases"] as? [[String: Any]],
                   let items = phrases.first?["notes"] as? [[String: Any]], !items.isEmpty else {
                 self.problem = event.message; return
@@ -1164,7 +1208,11 @@ final class Store: ObservableObject {
             alert.addButton(withTitle: "Replace melody")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            var updated = song
+            guard self.currentSong == current else {
+                self.problem = "The song changed during confirmation. Import the guide again."
+                return
+            }
+            var updated = current
             updated.phrases = [SongPhrase(notes: items.map { item in
                 SongNote(beat: (item["beat"] as? NSNumber)?.doubleValue ?? 0,
                          beats: (item["beats"] as? NSNumber)?.doubleValue ?? 1,
@@ -1190,6 +1238,53 @@ final class Store: ObservableObject {
         }
     }
 
+    @Published var previousTempo: [UUID: (bpm: Double, offset: Double, grid: [Double]?)] = [:]
+
+    func undoTempo() {
+        var song = currentSong
+        guard let previous = previousTempo.removeValue(forKey: song.id) else { return }
+        song.bpm = previous.bpm
+        song.offset = previous.offset
+        song.beatGrid = previous.grid
+        currentSong = song
+    }
+
+    func changeTempo(factor: Double? = nil) {
+        let song = currentSong
+        let seconds = (song.backingEnd ?? song.backingDuration) - song.backingStart
+        var request: [String: Any] = ["bpm": song.bpm, "offset": song.offset,
+                                      "beatGrid": song.beatGrid ?? [], "seconds": seconds]
+        if let factor {
+            request["tempoFactor"] = factor
+        } else {
+            guard let url = backingURL(of: song) else { return }
+            request["gridOnly"] = true
+            request["backing"] = url.path
+            request["backingStart"] = song.backingStart
+        }
+        engine.send("timing", request) { [weak self] event in
+            guard let self, self.currentSong == song else { return }
+            guard let bpm = event.data["bpm"] as? Double, let offset = event.data["offset"] as? Double else {
+                self.problem = event.message
+                return
+            }
+            if factor == nil {
+                let alert = NSAlert()
+                alert.messageText = "Update to \(bpm) BPM and use tracked beats?"
+                alert.informativeText = "Note times will change. You can undo this."
+                alert.addButton(withTitle: "Update tempo")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn, self.currentSong == song else { return }
+            }
+            self.previousTempo[song.id] = (song.bpm, song.offset, song.beatGrid)
+            var updated = song
+            updated.bpm = bpm
+            updated.offset = offset
+            updated.beatGrid = SongProject.validGrid(event.data["beatGrid"])
+            self.currentSong = updated
+        }
+    }
+
     func fitTiming(phraseIndex: Int? = nil, matchBacking: Bool = false) {
         let song = currentSong
         if song.phrases.count == 1,
@@ -1203,7 +1298,7 @@ final class Store: ObservableObject {
         let notes = song.phrases.map { phrase in
             ["notes": phrase.notes.map { ["beat": $0.beat, "beats": $0.beats] }]
         }
-        var request: [String: Any] = ["bpm": song.bpm, "offset": song.offset, "seconds": seconds, "phrases": notes]
+        var request: [String: Any] = ["bpm": song.bpm, "offset": song.offset, "beatGrid": song.beatGrid ?? [], "seconds": seconds, "phrases": notes]
         if let phraseIndex { request["phraseIndex"] = phraseIndex }
         if matchBacking {
             guard let url = backingURL(of: song) else { return }
@@ -1234,6 +1329,7 @@ final class Store: ObservableObject {
                 guard alert.runModal() == .alertFirstButtonReturn, self.currentSong == song else { return }
                 updated.bpm = bpm
                 updated.offset = origin
+                updated.beatGrid = SongProject.validGrid(event.data["beatGrid"])
             }
             if let p = phraseIndex, phrases.indices.contains(p), updated.phrases.indices.contains(p) {
                 for (i, note) in (phrases[p]["notes"] ?? []).enumerated() {
@@ -1325,6 +1421,125 @@ final class Store: ObservableObject {
             updated.lastNoteSources = nil
             self.currentSong = updated
             then?()
+        }
+    }
+
+    func composeMelody(tryAnother: Bool = false, keyOverride: String? = nil, chordsOverride: String? = nil) {
+        let song = currentSong
+        guard let backing = backingURL(of: song) else {
+            problem = "Import a backing track first."
+            return
+        }
+        let rawText = song.lyrics ?? ""
+        guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            problem = "Enter lyrics first, one line per phrase."
+            return
+        }
+        let variation = tryAnother ? ((song.melodyVariation ?? 0) + 1) : (song.melodyVariation ?? 0)
+        var req: [String: Any] = [
+            "backing": backing.path,
+            "backingStart": song.backingStart,
+            "bpm": song.bpm,
+            "offset": song.offset,
+            "beatGrid": song.beatGrid ?? [],
+            "text": rawText,
+            "midi": song.suggestedPitch ?? song.phrases.first?.notes.first?.midi ?? 64,
+            "variation": variation,
+            "instrumentals": (song.instrumentals ?? []).map { [$0.start, $0.end] },
+            "existingPhrases": song.phrases.map { phrase in
+                var p: [String: Any] = [
+                    "notes": phrase.notes.map { note in
+                        [
+                            "beat": note.beat,
+                            "beats": note.beats,
+                            "midi": note.midi,
+                            "lyric": note.lyric,
+                            "userEdited": note.userEdited ?? false
+                        ] as [String: Any]
+                    }
+                ]
+                if let v = phrase.voiceClipID { p["voice"] = v.uuidString }
+                return p
+            }
+        ]
+        if let end = song.backingEnd, end > song.backingStart { req["backingEnd"] = end }
+        if let key = keyOverride { req["key"] = key }
+        else if let key = song.keyName { req["key"] = key }
+        if let chords = chordsOverride { req["chords"] = chords }
+        singingBusy = true
+        engine.send("compose", req) { [weak self] event in
+            guard let self else { return }
+            self.singingBusy = false
+            guard self.currentSong == song else { return }
+            guard let items = event.data["phrases"] as? [[String: Any]] else {
+                self.problem = event.message
+                return
+            }
+            var updated = song
+            updated.phrases = items.map { item in
+                let notes = (item["notes"] as? [[String: Any]] ?? []).map { note in
+                    SongNote(
+                        beat: (note["beat"] as? NSNumber)?.doubleValue ?? 0,
+                        beats: (note["beats"] as? NSNumber)?.doubleValue ?? 1,
+                        midi: (note["midi"] as? NSNumber)?.intValue ?? 60,
+                        lyric: note["lyric"] as? String ?? "",
+                        userEdited: (note["userEdited"] as? Bool) == true ? true : nil
+                    )
+                }
+                return SongPhrase(
+                    voiceClipID: (item["voice"] as? String).flatMap(UUID.init),
+                    lyrics: item["lyrics"] as? String,
+                    notes: notes.isEmpty ? [SongNote()] : notes
+                )
+            }
+            if let bpm = (event.data["bpm"] as? NSNumber)?.doubleValue { updated.bpm = bpm }
+            if let off = (event.data["offset"] as? NSNumber)?.doubleValue { updated.offset = off }
+            updated.beatGrid = SongProject.validGrid(event.data["beatGrid"])
+            if updated.bpm != song.bpm || updated.offset != song.offset || updated.beatGrid != song.beatGrid {
+                self.previousTempo[song.id] = (song.bpm, song.offset, song.beatGrid)
+            }
+            updated.keyName = event.data["key"] as? String
+            updated.chordsText = event.data["chordText"] as? String
+            updated.melodyVariation = (event.data["variation"] as? NSNumber)?.intValue ?? variation
+            updated.fittedLyrics = rawText
+            updated.lastNoteSources = nil
+            self.currentSong = updated
+        }
+    }
+
+    func previewMelodyTone() {
+        let song = currentSong
+        guard let backing = backingURL(of: song) else {
+            problem = "Import a backing track first."
+            return
+        }
+        guard song.phrases.contains(where: { !$0.notes.isEmpty }) else {
+            problem = "Add or create a melody first."
+            return
+        }
+        let dest = FileManager.default.temporaryDirectory.appending(path: "narrator-melody-preview-\(song.id).wav")
+        var req: [String: Any] = [
+            "backing": backing.path,
+            "backingStart": song.backingStart,
+            "bpm": song.bpm,
+            "offset": song.offset,
+            "beatGrid": song.beatGrid ?? [],
+            "backingGain": song.backingGain,
+            "output": dest.path,
+            "phrases": song.phrases.map { phrase in
+                ["notes": phrase.notes.map { ["beat": $0.beat, "beats": $0.beats, "midi": $0.midi] as [String: Any] }]
+            }
+        ]
+        if let end = song.backingEnd, end > song.backingStart { req["backingEnd"] = end }
+        singingBusy = true
+        engine.send("melody_preview", req) { [weak self] event in
+            guard let self else { return }
+            self.singingBusy = false
+            guard event.name == "done" else {
+                self.problem = event.message
+                return
+            }
+            self.player.toggle(dest, key: "melody-tone-\(song.id)", title: "\(song.displayTitle) (Tune preview)", detail: song.keyName ?? "Melody over backing")
         }
     }
     func audio(of clip: SingingClip) -> URL { singingClipsFolder.appending(path: "\(clip.id)/\(clip.file)") }
@@ -1487,6 +1702,8 @@ final class Store: ObservableObject {
         }
         let duration = (try? AVAudioFile(forReading: dest)).map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
         song.instrumentals = nil
+        song.beatGrid = nil
+        previousTempo.removeValue(forKey: song.id)
         song.backingFile = filename
         song.backingName = url.lastPathComponent
         song.backingDuration = duration
@@ -1501,6 +1718,7 @@ final class Store: ObservableObject {
                   let start = event.data["start"] as? Double else { return }
             self.songs[i].bpm = bpm
             self.songs[i].offset = start + offset
+            self.songs[i].beatGrid = SongProject.validGrid(event.data["beatGrid"])
             if self.songs[i].instrumentals == nil {
                 self.songs[i].instrumentals = InstrumentalArea.parse(event.data["instrumentals"])
             }
@@ -1518,6 +1736,7 @@ final class Store: ObservableObject {
                 throw NSError(domain: "Narrator", code: 4, userInfo: [NSLocalizedDescriptionKey: "Score JSON must be an object."])
             }
             var song = currentSong
+            song.beatGrid = SongProject.validGrid(json["beatGrid"])
             if let bpm = (json["bpm"] as? NSNumber)?.doubleValue { song.bpm = max(30, min(300, bpm)) }
             if let offset = (json["offset"] as? NSNumber)?.doubleValue { song.offset = max(0, offset) }
             if let bg = (json["backingGain"] as? NSNumber)?.doubleValue { song.backingGain = max(0, min(1, bg)) }
@@ -1609,6 +1828,7 @@ final class Store: ObservableObject {
         var score: [String: Any] = [
             "bpm": song.bpm,
             "offset": song.offset,
+            "beatGrid": song.beatGrid ?? [],
             "defaultVoice": defaultVoiceKey,
             "voices": voicesDict,
             "phrases": phrasesOut,

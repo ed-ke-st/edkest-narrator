@@ -11,4 +11,5 @@ python tests/test_cli.py
 python tests/test_native.py
 python tests/test_adapter.py
 python tests/test_singing.py
+python tests/test_melody.py
 python tests/test_team.py

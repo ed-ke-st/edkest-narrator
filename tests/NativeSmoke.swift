@@ -6,6 +6,11 @@ import SwiftUI
 @main
 struct NativeSmoke {
     static func main() throws {
+        let drifting = SongProject(bpm: 120, beatGrid: [0, 0.45, 1.05])
+        precondition(abs(drifting.seconds(at: 1.5) - 0.75) < 1e-9)
+        precondition(abs(drifting.beat(at: 0.75) - 1.5) < 1e-9)
+        let savedGrid = try JSONDecoder().decode(SongProject.self, from: JSONEncoder().encode(drifting))
+        precondition(savedGrid.beatGrid == drifting.beatGrid)
         let first = Chapter(text: "First chapter.\n\nHello.")
         let second = Chapter(text: "Title\n\nBy someone\n\n\nSecond chapter.\n\nOne more line.")
         let ru = Chapter(text: "Вторая глава.\n\nПривет.")
@@ -69,6 +74,8 @@ struct NativeSmoke {
         let singerID = UUID(), otherID = UUID()
         let syllableClip = SingingClip(name: "A", lyric: "ah", file: "a.wav", singerID: singerID)
         let checkSong = SongProject(defaultClipID: singerID, phrases: [SongPhrase(notes: [SongNote(lyric: "ah"), SongNote(lyric: "s")]), SongPhrase(voiceClipID: otherID, notes: [SongNote(lyric: "ah")])])
+        precondition(alignTake([1, 2, 3], rate: 10, lead: 0.1) == [2, 3])
+        precondition(alignTake([1, 2], rate: 10, lead: -0.2) == [0, 0, 1, 2])
         precondition(missingSongClips(song: checkSong, singerID: singerID, clips: [syllableClip]) == ["s"])
         precondition(missingSongClips(song: checkSong, singerID: otherID, clips: [syllableClip]) == ["ah"])
         precondition(riskySyllables(song: checkSong, clips: [syllableClip]) == ["s"])

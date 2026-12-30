@@ -16,6 +16,9 @@ def main():
     parser.add_argument("--pause", type=float, default=.45)
     parser.add_argument("--title", default=None)
     args = parser.parse_args()
+    for key, low, high in (("take", 1, 99), ("pace", .75, 1.25), ("pause", 0, 2)):
+        if not low <= getattr(args, key) <= high:
+            parser.error(f"--{key} must be between {low} and {high}")
     os.umask(0o077)
     voice = args.voice.resolve(strict=True)
     name = n.digest(voice.read_bytes())

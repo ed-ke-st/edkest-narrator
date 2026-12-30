@@ -36,8 +36,20 @@ Started on clean main at f5e54ef16614412b287a5f16c6f29da1cd492286. Both apps reb
 - [x] The owner tested the native passage voice picker and confirmed it works as expected.
 - [x] Rewriting an assigned passage preserves the speaker in both clients. Tested repeated lines, insertion before a passage, generation and export with the rewritten text, and reuse of the unchanged passage. Rebuilt and verified both apps.
 - [ ] Evaluate speaker transitions by ear and check ambiguous splits and merges.
-- [ ] Extend voice assignments to sung phrases when T04 is available.
+- [x] Both apps support a default singer and per-phrase overrides in Singing.
 
 ## T03 · Prepare the release
 
 - [ ] Work through [the release checklist](docs/release.md). Separate source readiness from a signed standalone download. Ask the owner before publishing.
+
+## Team integration · 2026-12-30
+
+Integrated the native clip, lyric targeting and guided recording fixes, Studio parity and bulk clip management, tracked beats, automatic melody and native humming on the #9 base. Both clients pass the tracked timeline to composition and preview. Automatic variations preserve hand-edited pitches outside the suggested range. Portable tests passed, including synthetic drift, harmony, clip handling and mocked team checks.
+
+Pending hands-on checks include actual microphone timing and cancellation, phone recording import, VoiceOver selection, listening to guide and harmony results, and reopening an older song after tempo correction. Remaining work includes downbeat recognition, line-local lyric alignment, tracker comparison (#12) and vocal separation (#14).
+
+## Integration review follow-up
+
+Fixed phone import cleanup on cancellation and failed saves, visible-range selection in Studio and Space handling for focused clip selectors in Narrator. Humming now accounts for the beat offset and backing gain. Melody detection retains unrelated song edits and reports timing changes during analysis.
+
+The portable suite, native smoke tests, both packages and local signatures passed. Simulated phone cancellation, failed metadata saves and collapsed-group selection passed. Two Swift audio scheduling warnings remain. Check device changes, microphone timing, keyboard focus and real phone import on the test builds.

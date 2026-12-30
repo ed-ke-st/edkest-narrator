@@ -4,13 +4,29 @@ Both Mac apps use the same Qwen checkpoint and model wrapper in `engine/narrator
 
 ## SwiftUI worker
 
-The native app keeps `engine/native_worker.py` alive, sends JSON lines and listens for events by request ID. The worker accepts plan, generate, export, sing, analyze, lyrics, export_audio and cancel. It unloads the model after five idle minutes. Each app build includes a copy of the engine source (including `singing.py`), so rebuild both after changing Python. See `tests/test_native.py` for executable examples.
+The native app keeps `engine/native_worker.py` alive, sends JSON lines and listens for events by request ID. The worker handles narration, singing, analysis, lyric fitting, audio export and cancellation. It unloads the model after five idle minutes. Each app build includes a copy of the engine source (including `singing.py` and `melody.py`), so rebuild both after changing Python. See `tests/test_native.py` for executable examples.
 
 Native default-voice retakes are keyed by passage text within a project. An explicit assignment has its own take choice. Expressiveness adjusts the sampling temperature. It cannot guarantee a particular emotional delivery. Playback and export use a pause multiplier.
 
 Each chapter can carry an optional `assignments` array. Each entry contains the planned `text`, zero-based `occurrence` among identical passages in that chapter, a `voice` object with audio path and transcript, and a `variant` number. The same mapping applies to plan, generate and export. A single-passage request can use `onlyIndex` for the index in the plan.
 
 After an edit, Native can send the previous chapter as `previousText` alongside the original assignments. The plan returns updated assignments. Studio accepts a parallel `previousTexts` array with one previous chapter or null per chapter. Both workers match unchanged passages and carry the speaker forward on one-to-one replacements.
+
+## Singing and melody
+
+Both clients send a score with a BPM, a beat-zero offset in seconds from the trimmed start and an optional `beatGrid`. The grid starts at zero and stores the time of each beat relative to beat zero. `BeatTimeline` in `engine/singing.py` interpolates fractional beats and extends the first or last interval beyond the grid. Older scores use the fixed BPM.
+
+| Native operation | Studio worker mode | Result |
+| --- | --- | --- |
+| `analyze` | `--analyze` | Suggested trim, pitch or backing tempo and beat times |
+| `melody` | `--melody` | Guide notes and estimated tuning in cents |
+| `timing` | `--timing` | Repaired notes, tracked timing or tempo changes |
+| `compose` | `--compose` | Phrases, key, chords and the grid used for composition |
+| `melody_preview` | `--melody-preview` | A tone preview mixed with the backing |
+
+Studio passes JSON to `engine/singing.py` through the main process. The engine reads the backing from the local library. Composition and preview use `engine/melody.py`. A generated melody is editable before rendering. The native humming sheet records a temporary guide and sends it through the same detection operation as an imported file.
+
+Run `tests/test_singing.py` for guide, timing and render checks and `tests/test_melody.py` for harmony, variation and preview checks. Both use synthetic audio.
 
 ## Electron and CLI worker
 

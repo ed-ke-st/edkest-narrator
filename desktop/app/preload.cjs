@@ -3,7 +3,7 @@ const api={}
 for(const op of [
   'init','save','record','replaceVoice','voice','permission','plan','start','stop','history','listen','reveal','exportFile',
   'singSaveClip','singReplaceClip','singClip','singDeleteClip','singSaveBacking','singBacking','singRender','singSupplyClip','singRefineSeedVC','singStop','singAudio','singExport','singReveal',
-  'singAnalyze','singRegions','singAlignRegions','singCleanClip','singTranscript','singMelody','singLyrics','singTiming',
+  'singAnalyze','singRegions','singAlignRegions','singCleanClip','singTranscript','singMelody','singCompose','singMelodyPreview','singLyrics','singTiming','singReadPhone',
   'pickPath','runtimeStatus','runSetup'
 ]){
   api[op]=(...args)=>ipcRenderer.invoke(op,...args)

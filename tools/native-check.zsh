@@ -25,7 +25,7 @@ plutil -lint "$app/Contents/Info.plist"
 test -n "$(plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist")"
 test -x "$app/Contents/MacOS/Narrator"
 codesign --verify --deep --strict "$app"
-for file in narrator.py native_worker.py singing.py requirements.txt setup.zsh; do
+for file in narrator.py native_worker.py singing.py melody.py requirements.txt setup.zsh; do
   cmp "engine/$file" "$app/Contents/Resources/$file"
 done
 echo "Native build, local signature, microphone description and resources verified."
