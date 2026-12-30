@@ -281,6 +281,7 @@ struct SingingSidebar: View {
     @State private var collapsedGroups: Set<String> = []
     @State private var dropTargetGroup: String?
     @State private var dropTargetClip: UUID?
+    @FocusState private var focusedClip: UUID?
     @State private var selecting = false
     @State private var selection: Set<UUID> = []
     @State private var selectionAnchor: UUID?
@@ -443,6 +444,8 @@ struct SingingSidebar: View {
         }
         .padding(.horizontal, 12).padding(.top, 16).padding(.bottom, 16)
         .frame(maxHeight: .infinity).background(Color.tint)
+        .onChange(of: focusedClip) { _, id in store.clipSelectionFocused = id != nil }
+        .onDisappear { store.clipSelectionFocused = false }
         .confirmationDialog("Move “\(deletingSong?.displayTitle ?? "")” to the Trash?",
                             isPresented: .init(get: { deletingSong != nil }, set: { if !$0 { deletingSong = nil } }),
                             presenting: deletingSong) { item in
@@ -477,6 +480,8 @@ struct SingingSidebar: View {
     }
 
     private func endSelection() {
+        focusedClip = nil
+        store.clipSelectionFocused = false
         selecting = false
         selection = []
         selectionAnchor = nil
@@ -610,6 +615,7 @@ struct SingingSidebar: View {
                         .font(.system(size: 13)).foregroundStyle(selected ? Color.accent : Color.soft)
                 }
                 .buttonStyle(.plain)
+                .focused($focusedClip, equals: clip.id)
                 .accessibilityLabel("\(selected ? "Deselect" : "Select") \(clip.name)")
             } else {
                 Image(systemName: "line.3.horizontal")

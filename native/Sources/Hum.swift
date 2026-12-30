@@ -21,7 +21,7 @@ final class HumRunner: ObservableObject {
 
     var running: Bool { phase != .idle }
 
-    func start(backing: URL, from start: Double, to end: Double?, bpm: Double, done: @escaping (URL) -> Void) {
+    func start(backing: URL, from start: Double, to end: Double?, bpm: Double, offset: Double, gain: Double, done: @escaping (URL) -> Void) {
         cancel()
         problem = nil
         phase = .countIn
@@ -33,7 +33,7 @@ final class HumRunner: ObservableObject {
             }
             do {
                 try Task.checkCancellation()
-                try await record(backing: backing, from: start, to: end, bpm: bpm, done: done)
+                try await record(backing: backing, from: start, to: end, bpm: bpm, offset: offset, gain: gain, done: done)
             } catch is CancellationError {
                 return
             } catch {
@@ -61,29 +61,31 @@ final class HumRunner: ObservableObject {
         level = 0
     }
 
-    private func record(backing: URL, from start: Double, to end: Double?, bpm: Double, done: (URL) -> Void) async throws {
+    private func record(backing: URL, from start: Double, to end: Double?, bpm: Double, offset: Double, gain: Double, done: (URL) -> Void) async throws {
         let file = try AVAudioFile(forReading: backing)
         let format = file.processingFormat, rate = format.sampleRate
         let first = AVAudioFramePosition(max(0, start) * rate)
         let last = min(file.length, end.map { AVAudioFramePosition($0 * rate) } ?? file.length)
         let frames = min(last - first, AVAudioFramePosition(Self.limit * rate))
-        guard frames > 0, let clicks = countInBuffer(format: format, bpm: bpm) else {
+        guard frames > 0, let clicks = countInBuffer(format: format, bpm: bpm, offset: offset) else {
             throw humError("The trimmed backing track is empty.")
         }
 
+        let mic = MicCapture()
+        try mic.start()
+        self.mic = mic
         let engine = AVAudioEngine(), node = AVAudioPlayerNode()
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
         try engine.start()
         self.engine = engine
-        let mic = MicCapture()
-        try mic.start()
-        self.mic = mic
+        node.volume = Float(max(0, min(1, gain)))
 
         node.scheduleBuffer(clicks, completionHandler: nil)
         node.scheduleSegment(file, startingFrame: first, frameCount: AVAudioFrameCount(frames), at: nil, completionHandler: nil)
         let lead = 0.3
         let playAt = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: lead)
+        guard engine.isRunning, mic.isRunning else { throw humError("Audio device changed. Start again.") }
         node.play(at: AVAudioTime(hostTime: playAt))
 
         let countIn = Double(clicks.frameLength) / rate
@@ -94,6 +96,7 @@ final class HumRunner: ObservableObject {
         // Half a second past the end, so a held last note isn't clipped by the delay.
         while Date().timeIntervalSince(began) < total + 0.5 && !finishRequested {
             try await Task.sleep(for: .milliseconds(60))
+            guard engine.isRunning, mic.isRunning else { throw humError("Audio device changed. Start again.") }
             let now = Date().timeIntervalSince(began)
             phase = now < 0 ? .countIn : .singing
             seconds = min(total, max(0, now))
@@ -118,16 +121,18 @@ final class HumRunner: ObservableObject {
     }
 
     /// Four clicks at the song's tempo, the first one higher.
-    private func countInBuffer(format: AVAudioFormat, bpm: Double) -> AVAudioPCMBuffer? {
+    private func countInBuffer(format: AVAudioFormat, bpm: Double, offset: Double) -> AVAudioPCMBuffer? {
         let beat = 60 / max(30, min(300, bpm)), rate = format.sampleRate
-        let count = AVAudioFrameCount(beat * 4 * rate)
+        let remainder = max(0, offset).truncatingRemainder(dividingBy: beat)
+        let padding = remainder < 1e-6 ? 0 : beat - remainder
+        let count = AVAudioFrameCount((beat * 4 + padding) * rate)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count),
               let channels = buffer.floatChannelData else { return nil }
         buffer.frameLength = count
         for channel in 0..<Int(format.channelCount) {
             for i in 0..<Int(count) {
                 let t = Double(i) / rate, n = Int(t / beat), into = t - Double(n) * beat
-                channels[channel][i] = into < 0.04
+                channels[channel][i] = n < 4 && into < 0.04
                     ? Float(0.4 * sin(2 * .pi * (n == 0 ? 1320 : 880) * into) * (1 - into / 0.04)) : 0
             }
         }
@@ -191,7 +196,7 @@ struct HumSheet: View {
         let song = store.currentSong
         guard let backing = store.backingURL(of: song) else { return }
         player.stop()
-        runner.start(backing: backing, from: song.backingStart, to: song.backingEnd, bpm: song.bpm) { url in
+        runner.start(backing: backing, from: song.backingStart, to: song.backingEnd, bpm: song.bpm, offset: song.offset, gain: song.backingGain) { url in
             dismiss()
             guard store.currentSong.id == song.id else { try? FileManager.default.removeItem(at: url); return }
             store.detectMelody(from: url)

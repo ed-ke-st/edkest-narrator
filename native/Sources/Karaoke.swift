@@ -129,6 +129,7 @@ final class MicCapture: @unchecked Sendable {
     private var started: UInt64?
     /// Host time of the first sample, for lining a take up with playback.
     var firstHostTime: UInt64? { lock.lock(); defer { lock.unlock() }; return started }
+    var isRunning: Bool { engine.isRunning }
     var inputLatency: Double { engine.inputNode.presentationLatency }
 
     func start() throws {
@@ -141,7 +142,10 @@ final class MicCapture: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
             guard let self, let data = buffer.floatChannelData?[0] else { return }
             self.lock.lock()
-            if self.started == nil && when.isHostTimeValid { self.started = when.hostTime }
+            if self.started == nil && when.isHostTimeValid {
+                let elapsed = AVAudioTime.hostTime(forSeconds: Double(self.samples.count) / self.rate)
+                self.started = when.hostTime - min(when.hostTime, elapsed)
+            }
             self.samples.append(contentsOf: UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
             self.lock.unlock()
         }

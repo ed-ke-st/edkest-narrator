@@ -683,6 +683,7 @@ final class Store: ObservableObject {
     @Published var singingStopping = false
     @Published var seedVCRefining = false
     @Published var seedVC = SeedVCConfig() { didSet { saveSeedVCConfig() } }
+    var clipSelectionFocused = false
     @Published var activeSingingArea: SingingArea = .melody
     @Published var selectedClipID: UUID? = nil
     @Published var sequentialClipPlayback = false
@@ -1186,7 +1187,14 @@ final class Store: ObservableObject {
         let song = currentSong
         engine.send("melody", ["source": url.path, "bpm": song.bpm, "offset": song.offset, "beatGrid": song.beatGrid ?? []]) { [weak self] event in
             defer { if let recorded { try? FileManager.default.removeItem(at: recorded) } }
-            guard let self, self.currentSong == song else { return }
+            guard let self else { return }
+            let current = self.currentSong
+            guard current.id == song.id, current.backingFile == song.backingFile,
+                  current.backingStart == song.backingStart, current.bpm == song.bpm,
+                  current.offset == song.offset, current.beatGrid == song.beatGrid else {
+                self.problem = "The song or its timing changed during analysis. Import the guide again."
+                return
+            }
             guard let phrases = event.data["phrases"] as? [[String: Any]],
                   let items = phrases.first?["notes"] as? [[String: Any]], !items.isEmpty else {
                 self.problem = event.message; return
@@ -1200,7 +1208,11 @@ final class Store: ObservableObject {
             alert.addButton(withTitle: "Replace melody")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            var updated = song
+            guard self.currentSong == current else {
+                self.problem = "The song changed during confirmation. Import the guide again."
+                return
+            }
+            var updated = current
             updated.phrases = [SongPhrase(notes: items.map { item in
                 SongNote(beat: (item["beat"] as? NSNumber)?.doubleValue ?? 0,
                          beats: (item["beats"] as? NSNumber)?.doubleValue ?? 1,
@@ -1483,6 +1495,9 @@ final class Store: ObservableObject {
             if let bpm = (event.data["bpm"] as? NSNumber)?.doubleValue { updated.bpm = bpm }
             if let off = (event.data["offset"] as? NSNumber)?.doubleValue { updated.offset = off }
             updated.beatGrid = SongProject.validGrid(event.data["beatGrid"])
+            if updated.bpm != song.bpm || updated.offset != song.offset || updated.beatGrid != song.beatGrid {
+                self.previousTempo[song.id] = (song.bpm, song.offset, song.beatGrid)
+            }
             updated.keyName = event.data["key"] as? String
             updated.chordsText = event.data["chordText"] as? String
             updated.melodyVariation = (event.data["variation"] as? NSNumber)?.intValue ?? variation

@@ -715,10 +715,11 @@ function setClipSelectionMode(enabled){
   clipAnchor=null
   if(enabled)fillSingerSelect($('assignSelectionTo'),null,{allowNew:false})
   drawSinging()
+  $('selectClips').focus()
 }
 function toggleClipSelection(id,range){
   if(changingClips)return
-  const order=orderedClips().map(c=>c.id)
+  const order=Array.from($('clipList').querySelectorAll('input[data-clip-id]'), input=>input.dataset.clipId)
   const start=order.indexOf(clipAnchor),end=order.indexOf(id)
   if(end<0)return
   if(range&&start>=0){
@@ -766,6 +767,7 @@ async function trashClips(ids){
     changingClips=false
     if(!selectedClips.size)selectingClips=false
     drawSinging()
+    if(!$("clipDialog").open)$("selectClips").focus()
   }
   return removed.size===count
 }
@@ -1933,6 +1935,9 @@ async function composeSongMelody({tryAnother=false,keyOverride=null,chordsOverri
     lyrics:p.lyrics||null,
     notes:p.notes.map(n=>({id:uid(),beat:n.beat,beats:n.beats,midi:n.midi,lyric:n.lyric,userEdited:!!n.userEdited}))
   }))
+  if(s.bpm!==res.bpm||s.offset!==res.offset||!s.beatGrid?.length){
+    previousTempo.set(s.id,{bpm:s.bpm,offset:s.offset,beatGrid:s.beatGrid})
+  }
   s.bpm=res.bpm;s.offset=res.offset;s.beatGrid=res.beatGrid
   s.keyName=res.key;s.chordsText=res.chordText;s.melodyVariation=res.variation
   s.fittedLyrics=text;s.lastNoteSources=null
@@ -3155,10 +3160,17 @@ async function importPhoneFile(file){
       if(cancelled())return
       $('phoneImportStatus').textContent=`Cleaning ${i+1} of ${clips.length}…`
       const take=clips[i]
+      let cleaned
       try{
-        const cleaned=await api.singCleanClip(new Uint8Array(take.wav))
-        if(cancelled())return
-        const id=await api.singSaveClip(new Uint8Array(cleaned.bytes))
+        cleaned=await api.singCleanClip(new Uint8Array(take.wav))
+      }catch(err){
+        notes.push(`Skipped ${take.lyric}: ${err.message||err}`)
+        continue
+      }
+      if(cancelled())return
+      const id=await api.singSaveClip(new Uint8Array(cleaned.bytes))
+      let saved=false
+      try{
         if(cancelled())return
         singingData().clips.push({
           id,
@@ -3169,8 +3181,15 @@ async function importPhoneFile(file){
           transcript:take.lyric
         })
         await saveClipsChecked()
+        saved=true
         savedCount++
-      }catch{}
+      }finally{
+        if(!saved){
+          const sd=singingData()
+          sd.clips=sd.clips.filter(c=>c.id!==id)
+          await api.singDeleteClip(id)
+        }
+      }
     }
     if(cancelled())return
     notes.unshift(`Imported ${savedCount} of ${clips.length} clips.`)
