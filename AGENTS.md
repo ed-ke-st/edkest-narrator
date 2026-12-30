@@ -60,6 +60,16 @@ Keep user voice data, .team reports, model files, builds and personal content ou
 
 Use `zsh tools/doctor.zsh` for preflight, `zsh tools/check.zsh` for the portable tests and `zsh tools/native-check.zsh` for the native smoke tests and packaging. Run `EDKEST_NO_OPEN=1 zsh Install.command electron` for the desktop build. Rebuild both clients after engine changes. No signing certificates or notarization are needed for local tests. A build or tone test alone cannot establish speech quality.
 
+## Before pushing
+
+Hosted Mac runners are manual only, so native changes are built on a real Mac before they are pushed. Install the check once in each clone. Its worktrees share it.
+
+    cp tools/pre-push .git/hooks/pre-push
+
+It runs `zsh tools/native-check.zsh` when a push changes `native/`, `engine/`, `tests/NativeSmoke.swift` or `tools/native-check.zsh`, and stops the push if the check fails. It builds the checked-out files, so push the branch you have checked out, with those paths committed. If you cannot run it, say so and leave the push to the owner. Skipping it with `git push --no-verify` needs the owner's approval.
+
+A newer Mac toolchain can accept code that an older one rejects. Run the `mac-build` job by hand before a release.
+
 ## Google Antigravity — Optional additional specialist
 
 Google Antigravity CLI (`agy`) is available as an optional
