@@ -37,18 +37,32 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         store?.saveNow()
-        guard store?.job != nil else { return .terminateNow }
+        let reading = store?.job != nil
+        let singing = store?.singingBusy == true
+        guard reading || singing else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "Stop this reading and quit?"
-        alert.informativeText = "Finished passages are saved, so you can carry on next time."
-        alert.addButton(withTitle: "Keep Reading")
+        alert.messageText = singing && !reading ? "Stop rendering and quit?" : "Stop this reading and quit?"
+        alert.informativeText = singing && !reading
+            ? "Incomplete singing output is cleaned up, and your edits are saved."
+            : "Finished passages are saved, so you can carry on next time."
+        alert.addButton(withTitle: singing && !reading ? "Keep Rendering" : "Keep Reading")
         alert.addButton(withTitle: "Stop and Quit")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        if alert.runModal() == .alertSecondButtonReturn {
+            if reading { store?.stop() }
+            if singing { store?.stopSinging() }
+            return .terminateNow
+        }
+        return .terminateCancel
     }
 }
 
 struct RootView: View {
     @EnvironmentObject var store: Store
+    @AppStorage("workspaceMode") private var mode = AppMode.narration
+    @AppStorage("leftPaneCollapsed") private var leftCollapsed = false
+    @AppStorage("rightPaneCollapsed") private var rightCollapsed = false
+    @State private var keyMonitor: Any?
+    @State private var mouseMonitor: Any?
 
     var body: some View {
         Group {
@@ -58,16 +72,32 @@ struct RootView: View {
                 VStack(spacing: 0) {
                     Color.rule.frame(height: 1)
                     HStack(spacing: 0) {
-                        Sidebar().frame(width: 240)
+                        if leftCollapsed {
+                            CollapsedLeftRail(mode: mode, onExpand: { leftCollapsed = false }).frame(width: 48)
+                        } else if mode == .narration {
+                            Sidebar(onCollapse: { leftCollapsed = true }).frame(width: 240)
+                        } else {
+                            SingingSidebar(onCollapse: { leftCollapsed = true }).frame(width: 240)
+                        }
                         Color.rule.frame(width: 1)
-                        EditorView().frame(maxWidth: .infinity)
+                        if mode == .narration {
+                            EditorView().frame(maxWidth: .infinity)
+                        } else {
+                            SingingEditorView().frame(maxWidth: .infinity)
+                        }
                         Color.rule.frame(width: 1)
-                        SettingsPanel().frame(width: 310)
+                        if rightCollapsed {
+                            CollapsedRightRail(mode: mode, onExpand: { rightCollapsed = false }).frame(width: 48)
+                        } else if mode == .narration {
+                            SettingsPanel(onCollapse: { rightCollapsed = true }).frame(width: 310)
+                        } else {
+                            SingingSettingsPanel(onCollapse: { rightCollapsed = true }).frame(width: 310)
+                        }
                     }
                     Color.rule.frame(height: 1)
-                    PlayerBar()
+                    PlayerBar(mode: mode)
                 }
-                .toolbar { HeaderBar(store: store) }
+                .toolbar { HeaderBar(store: store, mode: $mode) }
             }
         }
         .toolbarBackground(Color.paper, for: .windowToolbar)
@@ -75,9 +105,91 @@ struct RootView: View {
         .background(Color.paper)
         .tint(Color.accent)
         .sheet(item: $store.sheet) { VoiceEditor(mode: $0) }
+        .sheet(item: $store.neededClip) { request in
+            MissingClipSheet(request: request).id(request.id)
+        }
+        .sheet(item: $store.singingSheet) { item in
+            if case .guidedPack = item {
+                GuidedSyllableSheet()
+            } else {
+                SingingClipEditor(mode: item)
+            }
+        }
         .alert("Narrator", isPresented: .init(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
             Button("OK") {}
         } message: { Text(store.problem ?? "") }
+        .onAppear {
+            installSpacebarMonitor()
+            installMouseMonitor()
+        }
+        .onDisappear {
+            removeSpacebarMonitor()
+            removeMouseMonitor()
+        }
+    }
+
+    private func installSpacebarMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [self] event in
+            guard event.keyCode == 49, !event.isARepeat else { return event }
+            let mods = event.modifierFlags.intersection([.command, .control, .option])
+            guard mods.isEmpty else { return event }
+            guard store.ready, store.sheet == nil, store.singingSheet == nil else { return event }
+            guard let win = NSApp.keyWindow, win.attachedSheet == nil else { return event }
+            if win.firstResponder is NSTextView || win.firstResponder is NSText { return event }
+            if mode == .singing {
+                switch store.activeSingingArea {
+                case .backing: store.toggleBackingPlayback()
+                case .clips: store.toggleClipSequencePlayback()
+                case .melody: store.toggleMelodyPlayback()
+                }
+                return nil
+            } else if store.player.key != nil {
+                store.player.toggle()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeSpacebarMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
+    private func installMouseMonitor() {
+        guard mouseMonitor == nil else { return }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [self] event in
+            guard store.sheet == nil, store.singingSheet == nil,
+                  let win = event.window, win.attachedSheet == nil else { return event }
+            if !(win.firstResponder is NSTextView || win.firstResponder is NSText) {
+                return event
+            }
+            var hit = win.contentView?.hitTest(event.locationInWindow)
+            var insideEditable = false
+            while let view = hit {
+                if let textView = view as? NSTextView, textView.isEditable {
+                    insideEditable = true; break
+                }
+                if let field = view as? NSTextField, field.isEditable {
+                    insideEditable = true; break
+                }
+                hit = view.superview
+            }
+            if !insideEditable {
+                win.makeFirstResponder(nil)
+            }
+            return event
+        }
+    }
+
+    private func removeMouseMonitor() {
+        if let monitor = mouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            mouseMonitor = nil
+        }
     }
 }
 
@@ -105,14 +217,21 @@ struct SetupView: View {
 
 struct HeaderBar: ToolbarContent {
     @ObservedObject var store: Store
+    @Binding var mode: AppMode
     var body: some ToolbarContent {
         if #available(macOS 26, *) {
             ToolbarItem(placement: .navigation) { brand }.sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.flexible)
+            ToolbarItem(placement: .principal) {
+                Segments(items: [(.narration, "Narration"), (.singing, "Singing")], selection: $mode)
+                    .frame(width: 220)
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .primaryAction) { actions }.sharedBackgroundVisibility(.hidden)
         } else {
             ToolbarItem(placement: .navigation) { brand }
-            ToolbarItem { Spacer() }
+            ToolbarItem(placement: .principal) {
+                Segments(items: [(.narration, "Narration"), (.singing, "Singing")], selection: $mode)
+                    .frame(width: 220)
+            }
             ToolbarItem(placement: .primaryAction) { actions }
         }
     }
@@ -137,6 +256,7 @@ struct HeaderBar: ToolbarContent {
 // MARK: Projects and chapters
 
 struct Sidebar: View {
+    var onCollapse: (() -> Void)? = nil
     @EnvironmentObject var store: Store
     @State private var deleting: Project?
     @State private var removing: Chapter?
@@ -149,6 +269,10 @@ struct Sidebar: View {
                 Spacer()
                 Button { store.newProject() } label: { Image(systemName: "plus").font(.system(size: 14)) }
                     .buttonStyle(Quiet()).help("New project").accessibilityLabel("New project")
+                if let onCollapse {
+                    Button(action: onCollapse) { Image(systemName: "sidebar.left").font(.system(size: 13)) }
+                        .buttonStyle(Quiet()).help("Collapse sidebar").accessibilityLabel("Collapse sidebar")
+                }
             }
             .padding(.leading, 6).padding(.bottom, 6)
             Select(label: "Project", value: project.displayTitle) {
@@ -422,6 +546,155 @@ struct PassageRow: View {
     }
 }
 
+struct CollapsedLeftRail: View {
+    let mode: AppMode
+    let onExpand: () -> Void
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var player: Player
+
+    private var isClipPlaying: Bool {
+        guard let key = player.key else { return false }
+        return key.hasPrefix("clip-") && player.playing
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            railButton("sidebar.left", help: "Expand sidebar", action: onExpand)
+            Color.rule.frame(height: 1).padding(.horizontal, 8)
+            if mode == .narration {
+                railButton("plus", help: "New project") { store.newProject() }
+                railButton("doc.badge.plus", help: "Add chapter") { store.addChapter() }
+                railButton("doc.text", help: "Import text") { store.importText() }
+            } else {
+                let hasClips = !store.orderedClipsForPlayback().isEmpty
+                railButton("plus", help: "New song") { store.newSong() }
+                Color.rule.frame(height: 1).padding(.horizontal, 8)
+                railButton("backward.end.fill", help: "Previous clip", disabled: !hasClips) {
+                    store.activeSingingArea = .clips; store.selectPreviousClip()
+                }
+                railButton(isClipPlaying ? "pause.fill" : "play.fill",
+                           help: isClipPlaying ? "Pause clips" : "Play clips sequentially",
+                           disabled: !hasClips) {
+                    store.activeSingingArea = .clips; store.toggleClipSequencePlayback()
+                }
+                railButton("forward.end.fill", help: "Next clip", disabled: !hasClips) {
+                    store.activeSingingArea = .clips; store.selectNextClip()
+                }
+                Color.rule.frame(height: 1).padding(.horizontal, 8)
+                railButton("record.circle", help: "Record syllable or singer") {
+                    store.activeSingingArea = .clips; store.singingSheet = .recordClip
+                }
+                railButton("music.mic", help: "Guided pack (do–re–mi)") {
+                    store.activeSingingArea = .clips; store.singingSheet = .guidedPack
+                }
+                railButton("square.and.arrow.up", help: "Import clip") {
+                    store.activeSingingArea = .clips; store.importSingingClipFile()
+                }
+            }
+            Spacer()
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.tint)
+    }
+
+    private func railButton(_ symbol: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                .frame(width: 32, height: 32)
+        }
+        .buttonStyle(Quiet())
+        .disabled(disabled)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+struct CollapsedRightRail: View {
+    let mode: AppMode
+    let onExpand: () -> Void
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var player: Player
+
+    var body: some View {
+        VStack(spacing: 8) {
+            railButton("sidebar.right", help: "Expand inspector", action: onExpand)
+            Color.rule.frame(height: 1).padding(.horizontal, 8)
+            if mode == .narration {
+                let voice = store.voice(store.current.voiceID)
+                railButton(voice.map { player.isPlaying("voice-\($0.id)") } == true ? "pause.fill" : "play.fill",
+                           help: "Play voice sample", disabled: voice == nil) {
+                    if let voice {
+                        player.toggle(store.audio(of: voice), key: "voice-\(voice.id)", title: voice.name, detail: "Voice sample")
+                    }
+                }
+                railButton("record.circle", help: "Record voice sample") { store.sheet = .record }
+                railButton("square.and.arrow.up", help: "Import voice sample") { store.importVoice() }
+                Spacer()
+                railButton("play.circle", help: "Preview passage", disabled: store.job != nil || voice == nil) {
+                    let chosen = store.selected.isEmpty ? String(store.current.chapter.text.prefix(280)) : store.selected
+                    store.preview(chosen)
+                }
+                accentButton("waveform", help: "Generate chapter", disabled: store.job != nil || voice == nil) {
+                    store.generate(.chapter)
+                }
+            } else {
+                let song = store.currentSong
+                let hasMix = song.lastMixPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+                let hasVocal = song.lastVocalPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+                railButton("play.fill", help: "Play mix", disabled: !hasMix) {
+                    if let path = song.lastMixPath {
+                        player.toggle(URL(fileURLWithPath: path), key: "sing-mix-\(song.id)", title: "\(song.displayTitle) (Mix)", detail: "Singing take")
+                    }
+                }
+                railButton("waveform", help: "Play vocal", disabled: !hasVocal) {
+                    if let path = song.lastVocalPath {
+                        player.toggle(URL(fileURLWithPath: path), key: "sing-vocal-\(song.id)", title: "\(song.displayTitle) (Vocal)", detail: "Vocal stem")
+                    }
+                }
+                Spacer()
+                if store.singingBusy {
+                    railButton("stop.fill", help: "Stop render", disabled: store.singingStopping) { store.stopSinging() }
+                }
+                accentButton("music.note", help: "Render mix",
+                             disabled: store.singingBusy || store.exporting || store.backingURL(of: song) == nil || (store.singingClips.isEmpty && store.allSingers.isEmpty)) {
+                    store.renderCurrentSong()
+                }
+                railButton("square.and.arrow.up", help: "Export mix WAV", disabled: store.exporting || !hasMix) {
+                    store.exportCurrentSong(stem: "mix", type: "wav")
+                }
+            }
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.panel)
+    }
+
+    private func railButton(_ symbol: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                .frame(width: 32, height: 32)
+        }
+        .buttonStyle(Quiet())
+        .disabled(disabled)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func accentButton(_ symbol: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Color.accent.opacity(disabled ? 0.42 : 1.0), in: .rect(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
 struct PlayMark: View {
     let playing: Bool
     var size = 32.0
@@ -434,6 +707,7 @@ struct PlayMark: View {
 // MARK: Voice, delivery and generating
 
 struct SettingsPanel: View {
+    var onCollapse: (() -> Void)? = nil
     @EnvironmentObject var store: Store
     @EnvironmentObject var player: Player
     @AppStorage("advanced") private var advanced = false
@@ -465,6 +739,10 @@ struct SettingsPanel: View {
             Heading("Voice sample")
             Spacer()
             if let voice { Button("Details") { store.sheet = .details(voice) }.buttonStyle(Quiet()) }
+            if let onCollapse {
+                Button(action: onCollapse) { Image(systemName: "sidebar.right").font(.system(size: 13)) }
+                    .buttonStyle(Quiet()).help("Collapse inspector").accessibilityLabel("Collapse inspector")
+            }
         }
         Select(label: "Default voice", value: voice?.name ?? "Choose…") {
             ForEach(store.voices) { item in
@@ -604,23 +882,32 @@ struct SettingsPanel: View {
 // MARK: Player
 
 struct PlayerBar: View {
+    var mode: AppMode = .narration
     @EnvironmentObject var store: Store
     @EnvironmentObject var player: Player
 
     var body: some View {
+        let song = store.currentSong
+        let hasMix = song.lastMixPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+        let hasVocal = song.lastVocalPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
         HStack(spacing: 16) {
-            Image(systemName: "waveform").font(.system(size: 19, weight: .medium)).foregroundStyle(Color.paper)
+            Image(systemName: mode == .singing ? "music.note" : "waveform")
+                .font(.system(size: 19, weight: .medium)).foregroundStyle(Color.paper)
                 .frame(width: 43, height: 43).background(Color.ink, in: .rect(cornerRadius: 11)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: 14, weight: .medium)).lineLimit(1)
                 Text(detail).font(.system(size: 12)).foregroundStyle(Color.soft).lineLimit(1).monospacedDigit()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let job = store.job {
+            if let job = store.job, mode == .narration {
                 ProgressView(value: Double(min(job.finished, job.total)), total: Double(job.total))
                     .tint(Color.accent).frame(width: 320)
                 Button(job.stopping ? "Stopping…" : "Stop") { store.stop() }
                     .buttonStyle(Outlined()).disabled(job.stopping)
+            } else if mode == .singing && store.singingBusy {
+                ProgressView().controlSize(.small)
+                Button(store.singingStopping ? "Stopping…" : "Stop") { store.stopSinging() }
+                    .buttonStyle(Outlined()).disabled(store.singingStopping)
             } else {
                 if player.key != nil {
                     Button { player.toggle() } label: { PlayMark(playing: player.playing, size: 34) }
@@ -632,32 +919,57 @@ struct PlayerBar: View {
                         .labelsHidden().tint(Color.accent).controlSize(.small).frame(width: 260)
                 }
                 if store.exporting { ProgressView().controlSize(.small) }
-                Menu {
-                    Section("Current chapter") {
-                        Button("MP3…") { store.exportFile(.chapter, type: "mp3") }
-                        Button("WAV…") { store.exportFile(.chapter, type: "wav") }
-                    }
-                    .disabled(!store.complete(.chapter))
-                    Section("Entire project") {
-                        Button("MP3…") { store.exportFile(.project, type: "mp3") }
-                        Button("WAV…") { store.exportFile(.project, type: "wav") }
-                    }
-                    .disabled(!store.complete(.project))
-                } label: { Text("Export") }
-                    .menuStyle(.button).buttonStyle(Outlined()).menuIndicator(.hidden).fixedSize()
-                    .disabled(store.exporting || !(store.complete(.chapter) || store.complete(.project)))
+                if mode == .singing {
+                    Menu {
+                        Section("Stereo mix") {
+                            Button("Mix MP3…") { store.exportCurrentSong(stem: "mix", type: "mp3") }
+                            Button("Mix WAV…") { store.exportCurrentSong(stem: "mix", type: "wav") }
+                        }.disabled(!hasMix)
+                        Section("Vocal stem") {
+                            Button("Vocal MP3…") { store.exportCurrentSong(stem: "vocal", type: "mp3") }
+                            Button("Vocal WAV…") { store.exportCurrentSong(stem: "vocal", type: "wav") }
+                        }.disabled(!hasVocal)
+                    } label: { Text("Export") }
+                        .menuStyle(.button).buttonStyle(Outlined()).menuIndicator(.hidden).fixedSize()
+                        .disabled(store.exporting || (!hasMix && !hasVocal))
+                } else {
+                    Menu {
+                        Section("Current chapter") {
+                            Button("MP3…") { store.exportFile(.chapter, type: "mp3") }
+                            Button("WAV…") { store.exportFile(.chapter, type: "wav") }
+                        }
+                        .disabled(!store.complete(.chapter))
+                        Section("Entire project") {
+                            Button("MP3…") { store.exportFile(.project, type: "mp3") }
+                            Button("WAV…") { store.exportFile(.project, type: "wav") }
+                        }
+                        .disabled(!store.complete(.project))
+                    } label: { Text("Export") }
+                        .menuStyle(.button).buttonStyle(Outlined()).menuIndicator(.hidden).fixedSize()
+                        .disabled(store.exporting || !(store.complete(.chapter) || store.complete(.project)))
+                }
             }
         }
         .padding(.horizontal, 24).frame(height: 80).background(Color.tint)
     }
 
     private var title: String {
+        if mode == .singing {
+            if store.singingBusy { return "Rendering singing mix…" }
+            if player.key != nil { return player.title }
+            return store.currentSong.displayTitle
+        }
         if let job = store.job { return job.title }
         if player.key != nil { return player.title }
         return store.complete(.chapter) ? "Ready to play" : "Ready to read"
     }
 
     private var detail: String {
+        if mode == .singing {
+            if store.singingBusy { return "Fitting syllables to melody and mixing with backing track" }
+            if player.key != nil { return player.detail }
+            return store.backingURL(of: store.currentSong) == nil ? "Import a backing track and choose a singer" : "Ready to render mix"
+        }
         if let job = store.job {
             if job.stopping { return "Finishing the current passage" }
             if job.loading { return "Loading the voice model" }
@@ -685,6 +997,8 @@ struct VoiceEditor: View {
     @State private var words = ""
     @State private var name = ""
     @State private var wave: (levels: [Double], seconds: Double)?
+    @State private var trimStart = 0.0
+    @State private var trimEnd = 0.0
     @State private var message: String?
     @State private var deleting = false
 
@@ -697,12 +1011,13 @@ struct VoiceEditor: View {
         case .details(let voice): store.audio(of: voice)
         }
     }
+    private var kept: Double { max(0, trimEnd - trimStart) }
     private var warning: String? {
         if let message { return message }
-        guard file != nil, editing == nil else { return nil }
+        guard file != nil else { return nil }
         guard let wave else { return "That file couldn't be opened as audio." }
-        if wave.seconds < 3 { return "That's too short. Use at least 3 seconds, ideally 10 to 15." }
-        if wave.seconds > 30.4 { return "That's longer than 30 seconds. Use a shorter clip." }
+        if kept < 3 { return "Keep at least 3 seconds — ideally 10 to 15." }
+        if kept > 30.4 { return "Trim this clip down to 30 seconds or less (10–15 s is ideal)." }
         if (wave.levels.max() ?? 0) < 0.01 { return "That recording is almost silent. Check the microphone." }
         return nil
     }
@@ -711,10 +1026,10 @@ struct VoiceEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(editing != nil ? "Voice details" : recordingMode ? "Record a sample" : "Import a sample")
                 .font(.system(size: 22, weight: .semibold)).kerning(-0.5)
-            Text(recordingMode ? "Read the words below naturally. Aim for 10 to 15 seconds in a quiet room."
-                 : "The words need to match the recording exactly, including any improvising.")
+            Text(recordingMode ? "Read the words below naturally. Drag the orange markers to trim before saving."
+                 : "Drag the orange markers to keep 3–30 seconds, and match the transcript to the trimmed clip.")
                 .font(.system(size: 13)).foregroundStyle(Color.soft).padding(.top, 8)
-            Heading("Name").padding(.top, 20).padding(.bottom, 7)
+            Heading("Name").padding(.top, 18).padding(.bottom, 7)
             TextField("Evening reading", text: $name).textFieldStyle(.plain).font(.system(size: 14)).padding(11).modifier(Boxed())
                 .accessibilityLabel("Name")
             HStack {
@@ -730,12 +1045,18 @@ struct VoiceEditor: View {
                     .accessibilityLabel("Text to read")
                 }
             }
-            .padding(.top, 18).padding(.bottom, 7)
+            .padding(.top, 16).padding(.bottom, 7)
             TextEditor(text: $words).font(.system(size: 17, design: .serif)).lineSpacing(4).scrollContentBackground(.hidden)
-                .padding(8).frame(height: 140).modifier(Boxed()).accessibilityLabel("Exact words spoken")
+                .padding(8).frame(height: 120).modifier(Boxed()).accessibilityLabel("Exact words spoken")
             strip.padding(.top, 14)
+            GuidanceCard(title: "For optimal narration results", items: [
+                "Aim for 10–15 seconds of clear, natural speech in a quiet room.",
+                "Trim leading/trailing silence, clicks, and sharp breaths with the orange markers.",
+                "Match the transcript word-for-word to only the trimmed slice you keep."
+            ])
+            .padding(.top, 12)
             if let warning {
-                Text(warning).font(.system(size: 13)).foregroundStyle(Color.accentText).padding(.top, 12)
+                Text(warning).font(.system(size: 13)).foregroundStyle(Color.accentText).padding(.top, 10)
             }
             if recorder.denied {
                 HStack {
@@ -745,7 +1066,7 @@ struct VoiceEditor: View {
                     }
                     .buttonStyle(Outlined(height: 28))
                 }
-                .font(.system(size: 13)).padding(.top, 12)
+                .font(.system(size: 13)).padding(.top, 10)
             }
             HStack(spacing: 8) {
                 if recordingMode {
@@ -770,13 +1091,17 @@ struct VoiceEditor: View {
                     .disabled(file == nil || recorder.recording || warning != nil
                               || words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.top, 20)
+            .padding(.top, 18)
             Text("Only use a voice you have permission to reproduce.").font(.system(size: 12)).foregroundStyle(Color.soft)
-                .padding(.top, 14)
+                .padding(.top, 12)
         }
-        .padding(26).frame(width: 540).background(Color.paper).foregroundStyle(Color.ink)
+        .padding(26).frame(width: 580).background(Color.paper).foregroundStyle(Color.ink)
         .onAppear(perform: begin)
-        .onChange(of: recorder.file) { _, new in wave = new.flatMap { waveform($0) } }
+        .onChange(of: recorder.file) { _, new in
+            wave = new.flatMap { waveform($0) }
+            trimStart = 0
+            trimEnd = wave.map { min($0.seconds, 30.0) } ?? 0
+        }
         .onDisappear { recorder.discard() }
         .interactiveDismissDisabled(recorder.recording)
         .confirmationDialog("Move “\(editing?.name ?? "")” to the Trash?", isPresented: $deleting) {
@@ -786,24 +1111,36 @@ struct VoiceEditor: View {
         } message: { Text("Projects that use this voice switch to another available sample. Cached audio and exports remain on disk.") }
     }
 
+    @ViewBuilder
     private var strip: some View {
-        HStack(spacing: 12) {
-            if recorder.recording {
+        if recorder.recording {
+            HStack(spacing: 12) {
                 Wave(levels: Array(repeating: 0, count: max(0, 90 - recorder.levels.count)) + recorder.levels)
                 Text(String(format: "%.1f s", recorder.seconds)).monospacedDigit()
-            } else if let file, let wave {
-                Button { player.toggle(file, key: "sheet", title: "Voice sample") } label: { PlayMark(playing: player.isPlaying("sheet")) }
-                    .buttonStyle(.plain).accessibilityLabel(player.isPlaying("sheet") ? "Pause" : "Play recording")
-                Wave(levels: wave.levels)
-                Text(String(format: "%.1f s", wave.seconds)).monospacedDigit()
-            } else if recordingMode {
+            }
+            .font(.system(size: 12)).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 60, maxHeight: 60)
+            .background(Color.sand, in: .rect(cornerRadius: 10))
+        } else if let file, let wave {
+            WaveformTrimmer(
+                url: file,
+                levels: wave.levels,
+                duration: wave.seconds,
+                start: $trimStart,
+                end: $trimEnd,
+                minLength: 3.0,
+                maxLength: 30.0,
+                playKey: "sheet",
+                playTitle: name.isEmpty ? "Voice sample" : name
+            )
+        } else if recordingMode {
+            HStack(spacing: 12) {
                 Image(systemName: "mic").foregroundStyle(Color.soft)
                 Text(recorder.microphone).foregroundStyle(Color.soft)
                 Spacer()
             }
+            .font(.system(size: 12)).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 60, maxHeight: 60)
+            .background(Color.sand, in: .rect(cornerRadius: 10))
         }
-        .font(.system(size: 12)).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 60, maxHeight: 60)
-        .background(Color.sand, in: .rect(cornerRadius: 10))
     }
 
     private func begin() {
@@ -816,9 +1153,13 @@ struct VoiceEditor: View {
             name = url.deletingPathExtension().lastPathComponent
             words = (try? String(contentsOf: url.deletingPathExtension().appendingPathExtension("txt"), encoding: .utf8)) ?? ""
             wave = waveform(url)
+            trimStart = 0
+            trimEnd = wave.map { min($0.seconds, 30.0) } ?? 0
         case .details(let voice):
             (name, words) = (voice.name, voice.text)
             wave = waveform(store.audio(of: voice))
+            trimStart = 0
+            trimEnd = wave?.seconds ?? 0
         }
     }
 
@@ -836,12 +1177,21 @@ struct VoiceEditor: View {
         player.stop()
         let typed = name.trimmingCharacters(in: .whitespaces)
         let title = typed.isEmpty ? "Sample \(store.voices.count + 1)" : typed
+        let trimmed = wave.map { trimStart > 0.01 || trimEnd < $0.seconds - 0.01 } ?? false
         if var voice = editing {
             voice.name = title
             voice.text = words.trimmingCharacters(in: .whitespacesAndNewlines)
-            store.update(voice)
+            if trimmed {
+                if let updated = store.replaceVoiceAudio(of: voice, trimStart: trimStart, trimEnd: trimEnd) {
+                    store.update(updated)
+                }
+            } else {
+                store.update(voice)
+            }
             close()
-        } else if let voice = store.addVoice(name: title, text: words, from: file) {
+        } else if let voice = store.addVoice(name: title, text: words, from: file,
+                                             trimStart: trimmed ? trimStart : nil,
+                                             trimEnd: trimmed ? trimEnd : nil) {
             store.current.voiceID = voice.id
             close()
         }

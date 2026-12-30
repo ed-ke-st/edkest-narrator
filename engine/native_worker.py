@@ -12,6 +12,7 @@ os.dup2(2, 1)
 os.umask(0o077)
 import numpy as np
 import narrator as n
+import singing
 
 n.LANG.update(de="German", fr="French", es="Spanish", it="Italian", pt="Portuguese")
 DEFAULTS = dict(temperature=.75, top_p=1.0, top_k=50, repetition_penalty=1.5)
@@ -131,9 +132,9 @@ class Reader(n.Reader):
     def __init__(self):
         super().__init__(None, None)
 
-    def load(self):
+    def load(self, local_only=False):
         try:
-            super().load()
+            super().load(local_only=local_only)
         except Exception:
             self.model = None
             raise
@@ -271,7 +272,79 @@ def op_export(req):
     return dict(file=str(dest))
 
 
-OPS = dict(plan=op_plan, generate=op_generate, export=op_export)
+clip_answers = queue.Queue()
+
+
+def op_sing(req):
+    def ask_clip(info):
+        token = uuid.uuid4().hex
+        send("needClip", id=req["id"], token=token, **info)
+        while not cancelled.is_set():
+            try:
+                reply = clip_answers.get(timeout=.15)
+            except queue.Empty:
+                continue
+            if reply.get("token") == token:
+                return reply.get("path")
+        raise singing.Cancelled()
+
+    score = req.get("score")
+    if not isinstance(score, dict):
+        raise ValueError("Missing score.")
+    backing = req.get("backing")
+    output = req.get("output")
+    if not backing or not output:
+        raise ValueError("Choose a backing track and output folder.")
+    base_dir = req.get("baseDir") or str(Path(backing).parent)
+    try:
+        return singing.render_score(score, base_dir, backing, output, reader=reader, cancel_check=cancelled.is_set,
+                                    request_clip=ask_clip if req.get("interactive") else None,
+                                    progress=lambda done, total, message: send("progress", id=req["id"], done=done, total=total, message=message))
+    except singing.Cancelled:
+        raise Cancelled from None
+
+
+def op_refine_seedvc(req):
+    try:
+        return singing.refine_with_seedvc(
+            req["sourceVocal"],
+            req["targetVoice"],
+            req["backing"],
+            req["output"],
+            req["seedvcPython"],
+            req["seedvcDir"],
+            steps=req.get("steps", 35),
+            semi_tone_shift=req.get("semiToneShift", 0),
+            cfg_rate=req.get("cfgRate", 0.7),
+            backing_start=req.get("backingStart", 0.0),
+            backing_end=req.get("backingEnd"),
+            backing_gain=req.get("backingGain", 0.7),
+            vocal_gain=req.get("vocalGain", 1.0),
+            offline=req.get("offline", True),
+            cancel_check=cancelled.is_set,
+        )
+    except singing.Cancelled:
+        raise Cancelled from None
+
+
+def op_export_audio(req):
+    source = req.get("source")
+    dest = req.get("path")
+    if not source or not dest:
+        raise ValueError("Choose a source audio file and export path.")
+    return singing.export_audio(source, dest, req.get("title", ""), req.get("author", ""))
+
+
+OPS = dict(plan=op_plan, generate=op_generate, export=op_export,
+           sing=op_sing, refine_seedvc=op_refine_seedvc, export_audio=op_export_audio,
+           timing=singing.fit_timing,
+           transcript=lambda req: singing.suggest_transcript(req["source"]),
+           clip_regions=lambda req: singing.suggest_clip_regions_file(req["source"]),
+           align_regions=lambda req: singing.align_clip_regions_file(req["source"], req["text"]),
+           clean_clip=lambda req: singing.clean_clip_file(req["source"], req["output"]),
+           melody=lambda req: singing.detect_melody(req["source"], req["bpm"], req.get("offset", 0)),
+           analyze=lambda req: singing.analyze_file(req["source"], req["kind"]),
+           lyrics=lambda req: singing.fit_lyrics(req["text"], req["phrases"], req.get("midi", 60)))
 
 
 def listen(inbox):
@@ -280,10 +353,12 @@ def listen(inbox):
             req = json.loads(line)
         except ValueError:
             continue
-        if req.get("op") == "cancel":
+        if req.get("op") == "supplyClip":
+            clip_answers.put(req)
+        elif req.get("op") == "cancel":
             cancelled.set()
         else:
-            if req.get("op") == "generate":
+            if req.get("op") in ("generate", "sing", "refine_seedvc"):
                 cancelled.clear()
             inbox.put(req)
     os._exit(0)  # The app has gone. Saved passages are already on disk.
@@ -296,7 +371,7 @@ def main():
     class Inbox:
         # Planning stays responsive while the model is reading.
         def put(self, req):
-            (generating if req.get("op") == "generate" else quick).put(req)
+            (generating if req.get("op") in ("generate", "sing", "refine_seedvc") else quick).put(req)
 
     def handle(req):
         try:

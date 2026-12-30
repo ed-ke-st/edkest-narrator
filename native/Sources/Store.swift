@@ -127,6 +127,467 @@ struct Project: Codable, Identifiable, Hashable {
     func ends(_ chapter: Chapter) -> Bool { ending && chapters.last?.id == chapter.id }
 }
 
+enum AppMode: String, Codable, CaseIterable, Hashable {
+    case narration, singing
+}
+
+private let noteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+func midiName(_ midi: Int) -> String {
+    let clamped = max(40, min(81, midi))
+    let octave = (clamped / 12) - 1
+    return "\(noteNames[clamped % 12])\(octave)"
+}
+
+struct ClipRegion: Identifiable {
+    let id = UUID()
+    var start: Double
+    var end: Double
+    var lyric: String = ""
+}
+
+// A text field can outlive its row for a SwiftUI update. Resolve by ID on
+// every access so removing or reordering regions never leaves a stale index.
+func clipRegionLyricBinding(_ regions: Binding<[ClipRegion]>, id: UUID) -> Binding<String> {
+    Binding(
+        get: { regions.wrappedValue.first(where: { $0.id == id })?.lyric ?? "" },
+        set: { value in
+            guard let index = regions.wrappedValue.firstIndex(where: { $0.id == id }) else { return }
+            regions.wrappedValue[index].lyric = value
+        }
+    )
+}
+
+struct SingerProfile: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var created = Date()
+}
+
+struct SingerOption: Identifiable, Hashable {
+    let id: UUID
+    let name: String
+    let hasReading: Bool
+}
+
+let newSingerSentinelID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+
+func combinedSingers(voices: [Voice], custom: [SingerProfile]) -> [SingerOption] {
+    let voiceIDs = Set(voices.map(\.id))
+    let fromVoices = voices.map { SingerOption(id: $0.id, name: $0.name, hasReading: true) }
+    let fromCustom = custom.filter { !voiceIDs.contains($0.id) }
+        .map { SingerOption(id: $0.id, name: $0.name, hasReading: false) }
+    return fromVoices + fromCustom
+}
+
+let readingSamplePrompts: [(name: String, text: String)] = [
+    ("English · all sounds", "The beautiful voice of a young boy rose through the cold evening air, and she thought we should measure each joyful phrase. Bring your thick yellow scarf, choose five fresh oranges, and sing how far the river goes."),
+    ("Russian · all sounds", "Широкая южная ночь окутала город, и мы тихо пели о счастье, весне и любви. Жёлтые фонари цветут вдоль реки, а мальчик играет на флейте и ждёт друзей."),
+    ("English", "When I opened the window this morning, someone was playing guitar in the courtyard. I put the kettle on and stayed to listen for a while."),
+    ("Russian", "Сегодня утром я открыл окно и услышал, как во дворе кто-то играет на гитаре. Я поставил чайник и решил послушать ещё немного."),
+    ("My own words", ""),
+]
+
+struct SingingClip: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var lyric: String
+    var file: String
+    var transcript: String? = nil
+    var groupID: UUID? = nil
+    var singerID: UUID? = nil
+    var renderReplacement: Bool?
+    var created = Date()
+}
+
+func clips(forSinger singerID: UUID?, in clips: [SingingClip]) -> [SingingClip] {
+    clips.filter { $0.singerID == singerID }
+}
+
+func assignAndMoveClip(_ clips: [SingingClip], clipID: UUID, toSingerID: UUID?, beforeClipID: UUID?) -> [SingingClip] {
+    guard let fromIdx = clips.firstIndex(where: { $0.id == clipID }) else { return clips }
+    var result = clips
+    var moved = result.remove(at: fromIdx)
+    moved.singerID = toSingerID
+    if let beforeClipID, beforeClipID != clipID, let toIdx = result.firstIndex(where: { $0.id == beforeClipID }) {
+        result.insert(moved, at: toIdx)
+    } else {
+        result.append(moved)
+    }
+    return result
+}
+
+func reorderPhrases(_ phrases: [SongPhrase], from: Int, to: Int) -> [SongPhrase] {
+    guard phrases.indices.contains(from), phrases.indices.contains(to), from != to else { return phrases }
+    var result = phrases
+    let moved = result.remove(at: from)
+    result.insert(moved, at: to)
+    let origin = phrases.flatMap(\.notes).map(\.beat).min() ?? 0
+    var cursor = origin
+    for p in result.indices {
+        guard !result[p].notes.isEmpty else { continue }
+        let firstBeat = result[p].notes.map(\.beat).min() ?? 0
+        for n in result[p].notes.indices {
+            let rel = max(0, result[p].notes[n].beat - firstBeat)
+            result[p].notes[n].beat = cursor + rel
+        }
+        let maxEnd = result[p].notes.map { $0.beat + $0.beats }.max() ?? cursor
+        cursor = maxEnd + 0.5
+    }
+    return result
+}
+
+func moveSongNote(_ phrases: [SongPhrase], fromPhrase: Int, fromNote: Int, toPhrase: Int, toNote: Int) -> [SongPhrase] {
+    guard phrases.indices.contains(fromPhrase), phrases[fromPhrase].notes.indices.contains(fromNote),
+          phrases.indices.contains(toPhrase) else { return phrases }
+    if fromPhrase != toPhrase && phrases[fromPhrase].notes.count <= 1 { return phrases }
+    var result = phrases
+    var origins: [Int: Double] = [:]
+    for index in Set([fromPhrase, toPhrase]) {
+        origins[index] = result[index].notes.map(\.beat).min() ?? 0
+    }
+    let moved = result[fromPhrase].notes.remove(at: fromNote)
+    let clamped = max(0, min(result[toPhrase].notes.count, toNote))
+    result[toPhrase].notes.insert(moved, at: clamped)
+    for p in Set([fromPhrase, toPhrase]) {
+        var cursor = origins[p] ?? 0
+        for i in result[p].notes.indices {
+            result[p].notes[i].beat = cursor
+            cursor += result[p].notes[i].beats
+        }
+    }
+    return result
+}
+
+func relatedSingingClips(_ clip: SingingClip, in clips: [SingingClip]) -> [SingingClip] {
+    guard let group = clip.groupID else { return [clip] }
+    return clips.filter { $0.groupID == group }
+}
+
+func sourceLabel(_ code: String) -> String {
+    switch code {
+    case "clip": "Clip"
+    case "recording": "Recording"
+    case "tts-phrase": "TTS phrase"
+    case "tts-word": "TTS word"
+    default: code
+    }
+}
+
+func sourceSummary(_ sources: [String]) -> String {
+    let order = ["recording", "clip", "tts-phrase", "tts-word"]
+    var counts: [String: Int] = [:]
+    for s in sources { counts[s, default: 0] += 1 }
+    let parts = order.compactMap { key -> String? in
+        guard let n = counts[key], n > 0 else { return nil }
+        return "\(n) \(sourceLabel(key))"
+    }
+    return parts.isEmpty ? "" : "Sources: " + parts.joined(separator: " · ")
+}
+
+let rollZoomLevels: [Double] = [32, 48, 64, 96, 128, 160]
+
+func snappedNoteBeats(_ current: Double, deltaPixels: Double, beatWidth: Double) -> Double {
+    let step = max(1, beatWidth / 4)
+    return max(0.25, (current * 4 + (deltaPixels / step).rounded()) / 4)
+}
+
+func rollZoomWidth(current: Double, step: Int) -> Double {
+    let idx = rollZoomLevels.enumerated().min(by: { abs($0.element - current) < abs($1.element - current) })?.offset ?? 2
+    let next = max(0, min(rollZoomLevels.count - 1, idx + step))
+    return rollZoomLevels[next]
+}
+
+func clampedRollBeatWidth(_ width: Double) -> Double {
+    min(160, max(32, width))
+}
+
+enum SingingArea: String, Hashable {
+    case clips, backing, melody
+}
+
+struct GuidedSyllableItem: Identifiable, Hashable {
+    let id = UUID()
+    let lyric: String
+    let midi: Int?
+    let hint: String
+
+    /// The sound to keep going while the note lasts, such as "d — ohhh" for "do".
+    var hold: String {
+        let solfege = ["do": "d — ohhh", "re": "r — ehhh", "mi": "m — eeee", "fa": "f — ahhh",
+                       "so": "s — ohhh", "la": "l — ahhh", "ti": "t — eeee"]
+        if let spelled = solfege[lyric.lowercased()] { return spelled }
+        let vowels = "aeiouyаеиоуыэюяё"
+        guard let at = lyric.firstIndex(where: { vowels.contains($0.lowercased()) }) else { return lyric + lyric.suffix(1) + lyric.suffix(1) }
+        return String(lyric[...at]) + String(repeating: String(lyric[at]), count: 3) + String(lyric[lyric.index(after: at)...])
+    }
+}
+
+enum GuidedPackKind: String, CaseIterable, Identifiable {
+    case solfege, essentials, russian, vowels, profile, songMissing
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .solfege: "Solfege (do–ti)"
+        case .essentials: "Common English syllables"
+        case .russian: "Common Russian syllables"
+        case .vowels: "Core vowels"
+        case .profile: "Singer profile"
+        case .songMissing: "Song's missing syllables"
+        }
+    }
+}
+
+func guidedSyllableItems(kind: GuidedPackKind, song: SongProject, existingClips: [SingingClip]) -> [GuidedSyllableItem] {
+    switch kind {
+    case .solfege:
+        return [
+            GuidedSyllableItem(lyric: "do", midi: 60, hint: "Hold a clear open “oh” on C4"),
+            GuidedSyllableItem(lyric: "re", midi: 62, hint: "Soft “r” into steady “eh” on D4"),
+            GuidedSyllableItem(lyric: "mi", midi: 64, hint: "Gentle “m” into bright “ee” on E4"),
+            GuidedSyllableItem(lyric: "fa", midi: 65, hint: "Light “f” into open “ah” on F4"),
+            GuidedSyllableItem(lyric: "so", midi: 67, hint: "Clean “s” into round “oh” on G4"),
+            GuidedSyllableItem(lyric: "la", midi: 69, hint: "Easy “l” into steady “ah” on A4"),
+            GuidedSyllableItem(lyric: "ti", midi: 71, hint: "Crisp “t” into bright “ee” on B4"),
+        ]
+    case .essentials:
+        return """
+        the a I you me my we be so no go oh yeah love to and in it is on of up all your for that this can
+        will now down one way day night time heart know see just like don't light new here there ev ry ing er ly
+        na la da ba ma ha wa ya
+        """.split(whereSeparator: \.isWhitespace).map {
+            GuidedSyllableItem(lyric: String($0), midi: 60, hint: "Say “\($0)” as it sounds in a song, on one comfortable note")
+        }
+    case .russian:
+        return "я ты мы он не на но да до по то те ты ме ня бе ве ла ли лю ра ре ро ка ко ни ой ай ей ё ю"
+            .split(separator: " ").reduce(into: [String]()) { if !$0.contains(String($1)) { $0.append(String($1)) } }
+            .map { GuidedSyllableItem(lyric: $0, midi: 60, hint: "Пропойте «\($0)» на одной удобной ноте") }
+    case .vowels:
+        return [
+            GuidedSyllableItem(lyric: "ah", midi: nil, hint: "Open, relaxed “ah” (as in father)"),
+            GuidedSyllableItem(lyric: "eh", midi: nil, hint: "Clear “eh” (as in bed)"),
+            GuidedSyllableItem(lyric: "ee", midi: nil, hint: "Bright steady “ee” (as in see)"),
+            GuidedSyllableItem(lyric: "oh", midi: nil, hint: "Round “oh” (as in go)"),
+            GuidedSyllableItem(lyric: "oo", midi: nil, hint: "Smooth “oo” (as in moon)"),
+            GuidedSyllableItem(lyric: "la", midi: nil, hint: "Light “l” into open “ah”"),
+            GuidedSyllableItem(lyric: "na", midi: nil, hint: "Soft “n” into open “ah”"),
+            GuidedSyllableItem(lyric: "mm", midi: nil, hint: "Steady nasal hum “mm”"),
+        ]
+    case .profile:
+        return Array(guidedSyllableItems(kind: .vowels, song: song, existingClips: []).prefix(5))
+    case .songMissing:
+        let existing = Set(existingClips.map { $0.lyric.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var seen = Set<String>()
+        var items: [GuidedSyllableItem] = []
+        for note in song.phrases.flatMap(\.notes) {
+            let clean = note.lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let key = clean.lowercased()
+            guard !existing.contains(key), !seen.contains(key) else { continue }
+            seen.insert(key)
+            items.append(GuidedSyllableItem(lyric: clean, midi: note.midi, hint: "Suggested pitch \(midiName(note.midi)) from your song"))
+        }
+        return items
+    }
+}
+
+func missingSongClips(song: SongProject, singerID: UUID?, clips: [SingingClip]) -> [String] {
+    var seen = Set<String>()
+    let available = Set(clips.filter { $0.singerID == singerID }.map { $0.lyric.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+    return song.phrases.filter { ($0.voiceClipID ?? song.defaultClipID) == singerID }.flatMap(\.notes).compactMap { note in
+        let text = note.lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = text.lowercased()
+        guard !text.isEmpty, !available.contains(key), seen.insert(key).inserted else { return nil }
+        return text
+    }
+}
+
+func riskySyllables(song: SongProject, clips: [SingingClip]) -> [String] {
+    let vowels = CharacterSet(charactersIn: "aeiouyаеиоуыэюяёAEIOUYАЕИОУЫЭЮЯЁ")
+    var seen = Set<String>()
+    return song.phrases.flatMap { phrase -> [String] in
+        let singer = phrase.voiceClipID ?? song.defaultClipID
+        return phrase.notes.compactMap { note in
+            let text = note.lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.rangeOfCharacter(from: vowels) == nil,
+                  text.rangeOfCharacter(from: .letters) != nil,
+                  !clips.contains(where: { $0.singerID == singer && $0.lyric.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(text) == .orderedSame }),
+                  seen.insert(text.lowercased()).inserted else { return nil }
+            return text
+        }
+    }
+}
+
+func songRenderFingerprint(_ song: SongProject) -> Int {
+    var hasher = Hasher()
+    hasher.combine(song.useSungVowels ?? false)
+    hasher.combine(song.preferPhrases ?? false)
+    hasher.combine(song.bpm)
+    hasher.combine(song.offset)
+    hasher.combine(song.backingFile)
+    hasher.combine(song.backingStart)
+    hasher.combine(song.backingEnd)
+    hasher.combine(song.backingGain)
+    hasher.combine(song.vocalGain)
+    hasher.combine(song.defaultClipID)
+    hasher.combine(song.lyrics)
+    hasher.combine(song.phrases)
+    return hasher.finalize()
+}
+
+func jsonBackupURL(for url: URL) -> URL {
+    url.deletingLastPathComponent().appending(path: url.lastPathComponent + ".backup")
+}
+
+func writeJSONWithBackup(_ data: Data, to url: URL) throws {
+    let files = FileManager.default
+    if files.fileExists(atPath: url.path), let existing = try? Data(contentsOf: url), !existing.isEmpty {
+        try? existing.write(to: jsonBackupURL(for: url), options: .atomic)
+    }
+    try data.write(to: url, options: .atomic)
+}
+
+func loadJSONWithRecovery<T: Decodable>(_ type: T.Type, from url: URL, quarantineDir: URL) -> (value: T?, notice: String?) {
+    if let data = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(type, from: data) {
+        return (decoded, nil)
+    }
+    let files = FileManager.default
+    try? files.createDirectory(at: quarantineDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+    let stem = url.deletingPathExtension().lastPathComponent
+    let ext = url.pathExtension.isEmpty ? "json" : url.pathExtension
+    let corruptCopy = quarantineDir.appending(path: "\(stem)-corrupt-\(stamp).\(ext)")
+    if files.fileExists(atPath: url.path) {
+        try? files.moveItem(at: url, to: corruptCopy)
+    }
+    let backup = jsonBackupURL(for: url)
+    if let bData = try? Data(contentsOf: backup), let decoded = try? JSONDecoder().decode(type, from: bData) {
+        try? bData.write(to: url, options: .atomic)
+        return (decoded, "Recovered \(url.lastPathComponent) from backup. The unreadable copy was saved in Corrupt/.")
+    }
+    return (nil, "Couldn't read \(url.lastPathComponent). The unreadable copy was saved in Corrupt/.")
+}
+
+struct SongNote: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var beat: Double = 0
+    var beats: Double = 1
+    var midi: Int = 60
+    var lyric: String = ""
+}
+
+struct SongPhrase: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var voiceClipID: UUID?
+    var lyrics: String? = nil
+    var notes: [SongNote] = [SongNote()]
+}
+
+struct SeedVCConfig: Codable, Hashable {
+    var directory = ""
+    var pythonPath = ""
+    var steps = 35
+    var semiToneShift = 0
+    var offlineOnly = true
+
+    var isConfigured: Bool {
+        guard !directory.isEmpty, !pythonPath.isEmpty else { return false }
+        let fm = FileManager.default
+        let inference = URL(fileURLWithPath: directory).appending(path: "inference.py")
+        return fm.fileExists(atPath: inference.path) && fm.isExecutableFile(atPath: pythonPath)
+    }
+}
+
+struct InstrumentalArea: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var start: Double
+    var end: Double
+
+    static func parse(_ data: Any?) -> [Self] {
+        ((data as? [[Double]]) ?? []).compactMap { pair in
+            guard pair.count == 2 else { return nil }
+            return Self(start: pair[0], end: pair[1])
+        }
+    }
+}
+
+struct NeededClip: Identifiable {
+    let id: String
+    let singer: UUID
+    let lyric: String
+    let hint: String
+    let midi: Int
+    let number: Int
+    let total: Int
+}
+
+struct SongProject: Codable, Identifiable, Hashable {
+    var scoreWarning: String? {
+        let song = self
+        if song.bpm < 30 || song.bpm > 300 { return "Tempo must be between 30 and 300 BPM." }
+        var prevEnd = 0.0
+        let scale = 60.0 / max(30, min(300, song.bpm))
+        let hasAny = song.phrases.flatMap(\.notes).isEmpty == false
+        if !hasAny { return "Add at least one note." }
+        for phrase in song.phrases {
+            for note in phrase.notes {
+                if note.lyric.trimmingCharacters(in: .whitespaces).isEmpty {
+                    return "Each note needs a lyric syllable."
+                }
+                let start = song.offset + note.beat * scale
+                let dur = note.beats * scale
+                if dur < 0.09999 || dur > 12.00001 { return "“\(note.lyric)” needs a length of 0.1–12 seconds. Use Fit timing." }
+                if start < prevEnd - 0.00001 { return "“\(note.lyric)” starts too early at beat \(note.beat). Use Fit timing." }
+                prevEnd = start + dur
+                let available = (song.backingEnd ?? song.backingDuration) - song.backingStart
+                if available > 0 && prevEnd > available + 0.00001 {
+                    return String(format: "“%@” ends %.2f s past the trim. Extend the track or use Fit timing.", note.lyric, prevEnd - available)
+                }
+            }
+        }
+        return nil
+    }
+
+    var id = UUID()
+    var title = ""
+    var bpm: Double = 90
+    var offset: Double = 0
+    var instrumentals: [InstrumentalArea]?
+    var useSungVowels: Bool?
+    var preferPhrases: Bool?
+    var backingFile: String?
+    var backingName: String?
+    var backingDuration: Double = 0
+    var backingStart: Double = 0
+    var backingEnd: Double?
+    var backingGain: Double = 0.7
+    var vocalGain: Double = 1.0
+    var defaultClipID: UUID?
+    var lyrics: String?
+    var fittedLyrics: String?
+    var suggestedPitch: Int?
+    var phrases: [SongPhrase] = [SongPhrase()]
+    var lastVocalPath: String?
+    var lastMixPath: String?
+    var lastDuration: Double = 0
+    var lastNoteSources: [String]? = nil
+    var seedVCGuidePath: String? = nil
+    var created = Date()
+
+    var displayTitle: String { title.isEmpty ? "Untitled song" : title }
+}
+
+enum SingingSheet: Identifiable {
+    case recordClip, importClip(URL), editClip(SingingClip), guidedPack
+    var id: String {
+        switch self {
+        case .recordClip: "recordClip"
+        case .importClip(let url): "import-\(url.path)"
+        case .editClip(let clip): "clip-\(clip.id.uuidString)"
+        case .guidedPack: "guidedPack"
+        }
+    }
+}
+
 enum Scope { case chapter, project }
 enum VoiceSheet: Identifiable {
     case record, file(URL), details(Voice)
@@ -179,10 +640,31 @@ final class Store: ObservableObject {
     @Published var sheet: VoiceSheet?
     @Published var setupRunning = false
     @Published var setupLog = ""
+    // Singing workspace state
+    @Published var singingClips: [SingingClip] = []
+    @Published var singingSingers: [SingerProfile] = []
+    @Published var songs: [SongProject] = [] { didSet { songsChanged(from: oldValue) } }
+    @Published var currentSongID: UUID? { didSet { UserDefaults.standard.set(currentSongID?.uuidString, forKey: "song") } }
+    @Published var singingSheet: SingingSheet?
+    /// Set before opening the guided sheet to record a particular singer's missing syllables.
+    var guidedRequest: (pack: GuidedPackKind, singer: UUID?)?
+    @Published var neededClip: NeededClip?
+    @Published var singingBusy = false
+    @Published var singingProgress: Double?
+    @Published var singingProgressMessage = ""
+    @Published var singingStopping = false
+    @Published var seedVCRefining = false
+    @Published var seedVC = SeedVCConfig() { didSet { saveSeedVCConfig() } }
+    @Published var activeSingingArea: SingingArea = .melody
+    @Published var selectedClipID: UUID? = nil
+    @Published var sequentialClipPlayback = false
+    @Published var melodyPlayhead: Double = 0
+    @Published var lastRenderedSongFingerprint: [UUID: Int] = [:]
 
     let engine = Engine()
     let player = Player()
     private var saveTasks: [UUID: Task<Void, Never>] = [:]
+    private var songSaveTasks: [UUID: Task<Void, Never>] = [:]
     private var planTasks: [UUID: Task<Void, Never>] = [:]
     private var planNumber: [UUID: Int] = [:]
     private var planned: [UUID: Int] = [:]
@@ -192,32 +674,91 @@ final class Store: ObservableObject {
     private var library: URL { root!.appending(path: "Narrator Library") }
     private var voicesFolder: URL { library.appending(path: "Voices") }
     private var projectsFolder: URL { library.appending(path: "Projects") }
+    private var singingFolder: URL { library.appending(path: "Singing") }
+    private var singingClipsFolder: URL { singingFolder.appending(path: "Clips") }
+    private var singingSongsFolder: URL { singingFolder.appending(path: "Songs") }
+    private var singingBackingFolder: URL { singingFolder.appending(path: "Backing") }
+    private var singingTakesFolder: URL { singingFolder.appending(path: "Takes") }
+    private var corruptFolder: URL { library.appending(path: "Corrupt") }
     var cache: URL { root!.appending(path: "Cache") }
 
     init() {
         let data = URL.applicationSupportDirectory.appending(path: "EdKest Narrator")
         open(data)
+        player.onFinish = { [weak self] finishedKey in
+            guard let self, self.sequentialClipPlayback, finishedKey.hasPrefix("clip-") else { return }
+            let ordered = self.orderedClipsForPlayback()
+            let idStr = String(finishedKey.dropFirst(5))
+            guard let idx = ordered.firstIndex(where: { $0.id.uuidString == idStr }) else {
+                self.sequentialClipPlayback = false
+                return
+            }
+            let nextIdx = idx + 1
+            if ordered.indices.contains(nextIdx) {
+                self.playClip(ordered[nextIdx], sequential: true)
+            } else {
+                self.sequentialClipPlayback = false
+            }
+        }
     }
 
     private func open(_ url: URL) {
         root = url
         let files = FileManager.default
         let firstRun = !files.fileExists(atPath: projectsFolder.path)
-        for folder in [url, voicesFolder, projectsFolder, cache] {
+        for folder in [url, voicesFolder, projectsFolder, cache,
+                       singingClipsFolder, singingSongsFolder, singingBackingFolder, singingTakesFolder] {
             try? files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
         loadingFromDisk = true
-        voices = contents(voicesFolder).compactMap { decode(Voice.self, $0.appending(path: "voice.json")) }
-            .sorted { $0.created < $1.created }
-        projects = contents(projectsFolder).filter { $0.pathExtension == "json" }
-            .compactMap { decode(Project.self, $0) }.sorted { $0.created < $1.created }
+        if let saved = UserDefaults.standard.data(forKey: "seedVCConfig"),
+           let decoded = try? JSONDecoder().decode(SeedVCConfig.self, from: saved) {
+            seedVC = decoded
+        }
+        var notices: [String] = []
+        voices = contents(voicesFolder).compactMap { folder in
+            let url = folder.appending(path: "voice.json")
+            guard files.fileExists(atPath: url.path) else { return nil }
+            let res = loadJSONWithRecovery(Voice.self, from: url, quarantineDir: corruptFolder)
+            if let msg = res.notice { notices.append(msg) }
+            return res.value
+        }.sorted { $0.created < $1.created }
+        projects = contents(projectsFolder).filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".backup.json") }.compactMap { url in
+            let res = loadJSONWithRecovery(Project.self, from: url, quarantineDir: corruptFolder)
+            if let msg = res.notice { notices.append(msg) }
+            return res.value
+        }.sorted { $0.created < $1.created }
+        singingClips = contents(singingClipsFolder).compactMap { folder in
+            let url = folder.appending(path: "clip.json")
+            guard files.fileExists(atPath: url.path) else { return nil }
+            let res = loadJSONWithRecovery(SingingClip.self, from: url, quarantineDir: corruptFolder)
+            if let msg = res.notice { notices.append(msg) }
+            return res.value
+        }.sorted { $0.created < $1.created }
+        let singersURL = singingFolder.appending(path: "Singers.json")
+        if files.fileExists(atPath: singersURL.path) {
+            let res = loadJSONWithRecovery([SingerProfile].self, from: singersURL, quarantineDir: corruptFolder)
+            if let msg = res.notice { notices.append(msg) }
+            singingSingers = (res.value ?? []).filter { p in !voices.contains(where: { $0.id == p.id }) }
+        }
+        songs = contents(singingSongsFolder).filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".backup.json") }.compactMap { url in
+            let res = loadJSONWithRecovery(SongProject.self, from: url, quarantineDir: corruptFolder)
+            if let msg = res.notice { notices.append(msg) }
+            return res.value
+        }.sorted { $0.created < $1.created }
         loadingFromDisk = false
         if firstRun {
             addEarlierScripts()
         }
         if projects.isEmpty { newProject() }
+        if songs.isEmpty { newSong() }
         let last = UserDefaults.standard.string(forKey: "project").flatMap(UUID.init)
         currentID = projects.first { $0.id == last }?.id ?? projects.first?.id
+        let lastSong = UserDefaults.standard.string(forKey: "song").flatMap(UUID.init)
+        currentSongID = songs.first { $0.id == lastSong }?.id ?? songs.first?.id
+        if !notices.isEmpty {
+            problem = notices.joined(separator: "\n")
+        }
         checkReady()
     }
 
@@ -252,7 +793,7 @@ final class Store: ObservableObject {
     private func encode<T: Encodable>(_ value: T, to url: URL) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        do { try encoder.encode(value).write(to: url, options: .atomic) }
+        do { try writeJSONWithBackup(encoder.encode(value), to: url) }
         catch { problem = "Couldn't save. \(error.localizedDescription)" }
     }
 
@@ -309,14 +850,22 @@ final class Store: ObservableObject {
     func audio(of voice: Voice) -> URL { voicesFolder.appending(path: "\(voice.id)/\(voice.file)") }
 
     @discardableResult
-    func addVoice(name: String, text: String, from source: URL) -> Voice? {
-        let voice = Voice(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+    func addVoice(id: UUID = UUID(), name: String, text: String, from source: URL, trimStart: Double? = nil, trimEnd: Double? = nil) -> Voice? {
+        let shouldTrim = (trimStart != nil && trimEnd != nil)
+        let ext = shouldTrim ? "wav" : source.pathExtension.lowercased()
+        let voice = Voice(id: id,
+                          name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                           text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-                          file: "recording." + source.pathExtension.lowercased())
+                          file: "recording." + (ext.isEmpty ? "wav" : ext))
         do {
             let folder = voicesFolder.appending(path: voice.id.uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: source, to: folder.appending(path: voice.file))
+            let target = folder.appending(path: voice.file)
+            if let s = trimStart, let e = trimEnd {
+                try trimAudio(from: source, start: s, end: e, to: target)
+            } else {
+                try FileManager.default.copyItem(at: source, to: target)
+            }
         } catch {
             problem = "Couldn't keep the recording. \(error.localizedDescription)"
             return nil
@@ -326,6 +875,35 @@ final class Store: ObservableObject {
         // A project with no voice yet picks up the new one.
         for i in projects.indices where self.voice(projects[i].voiceID) == nil { projects[i].voiceID = voice.id }
         return voice
+    }
+
+    func replaceVoiceAudio(of voice: Voice, trimStart: Double, trimEnd: Double) -> Voice? {
+        guard let i = voices.firstIndex(where: { $0.id == voice.id }) else { return nil }
+        let source = audio(of: voices[i])
+        let updatedFile = "recording.wav"
+        let folder = voicesFolder.appending(path: voice.id.uuidString)
+        let target = folder.appending(path: updatedFile)
+        let temp = folder.appending(path: ".replace-\(UUID().uuidString).wav")
+        do {
+            try trimAudio(from: source, start: trimStart, end: trimEnd, to: temp)
+            if FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.removeItem(at: target)
+            }
+            try FileManager.default.moveItem(at: temp, to: target)
+            if voices[i].file != updatedFile {
+                try? FileManager.default.removeItem(at: source)
+            }
+            var updated = voice
+            updated.file = updatedFile
+            voices[i] = updated
+            encode(updated, to: folder.appending(path: "voice.json"))
+            planCurrent(force: true)
+            return updated
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            problem = "Couldn't trim the voice sample. \(error.localizedDescription)"
+            return nil
+        }
     }
 
     func update(_ voice: Voice) {
@@ -340,6 +918,7 @@ final class Store: ObservableObject {
             try FileManager.default.trashItem(at: voicesFolder.appending(path: voice.id.uuidString), resultingItemURL: nil)
         } catch { problem = error.localizedDescription; return }
         voices.removeAll { $0.id == voice.id }
+        clearSinger(voice.id)
         for i in projects.indices where projects[i].voiceID == voice.id { projects[i].voiceID = voices.first?.id }
         for i in projects.indices {
             for language in projects[i].editions.keys {
@@ -459,14 +1038,1027 @@ final class Store: ObservableObject {
     }
 
     private func save(_ id: UUID) {
+        saveTasks[id]?.cancel()
         saveTasks[id] = nil
         if let project = projects.first(where: { $0.id == id }) {
             encode(project, to: projectsFolder.appending(path: "\(id).json"))
         }
-        saving = !saveTasks.isEmpty
+        saving = !saveTasks.isEmpty || !songSaveTasks.isEmpty
     }
 
-    func saveNow() { for id in Array(saveTasks.keys) { save(id) } }
+    func saveNow() {
+        for id in Array(saveTasks.keys) { save(id) }
+        for id in Array(songSaveTasks.keys) { saveSong(id) }
+    }
+
+    // MARK: Singing
+
+    var currentSong: SongProject {
+        get { songs.first { $0.id == currentSongID } ?? SongProject() }
+        set { if let i = songs.firstIndex(where: { $0.id == newValue.id }) { songs[i] = newValue } }
+    }
+
+    var allSingers: [SingerOption] { combinedSingers(voices: voices, custom: singingSingers) }
+    func singingClip(_ id: UUID?) -> SingingClip? { singingClips.first { $0.id == id } }
+    func singerName(_ id: UUID?) -> String? {
+        voice(id)?.name ?? singingSingers.first { $0.id == id }?.name ?? singingClip(id)?.name
+    }
+
+    private func saveSingingSingers() {
+        encode(singingSingers, to: singingFolder.appending(path: "Singers.json"))
+    }
+
+    @discardableResult
+    func addSingingSinger(name: String) -> SingerProfile? {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            problem = "Enter a name for the new singer."
+            return nil
+        }
+        let profile = SingerProfile(name: clean)
+        singingSingers.append(profile)
+        saveSingingSingers()
+        if let i = songs.firstIndex(where: { $0.id == currentSongID }), songs[i].defaultClipID == nil {
+            songs[i].defaultClipID = profile.id
+        }
+        return profile
+    }
+
+    @discardableResult
+    func saveLongerSingerSample(targetSingerID: UUID?, newName: String?, text: String, from source: URL, trimStart: Double, trimEnd: Double) -> Voice? {
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanText.isEmpty else {
+            problem = "Enter the exact words spoken in this sample."
+            return nil
+        }
+        if let targetSingerID, let existing = voice(targetSingerID) {
+            let folder = voicesFolder.appending(path: existing.id.uuidString)
+            let target = folder.appending(path: "recording.wav")
+            let temp = folder.appending(path: ".replace-\(UUID().uuidString).wav")
+            do {
+                try trimAudio(from: source, start: trimStart, end: trimEnd, to: temp)
+                if FileManager.default.fileExists(atPath: target.path) {
+                    try FileManager.default.removeItem(at: target)
+                }
+                try FileManager.default.moveItem(at: temp, to: target)
+                let oldSource = audio(of: existing)
+                if existing.file != "recording.wav" { try? FileManager.default.removeItem(at: oldSource) }
+                var updated = existing
+                let cleanNew = newName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !cleanNew.isEmpty { updated.name = cleanNew }
+                updated.text = cleanText
+                updated.file = "recording.wav"
+                if let i = voices.firstIndex(where: { $0.id == existing.id }) { voices[i] = updated }
+                encode(updated, to: folder.appending(path: "voice.json"))
+                planCurrent(force: true)
+                return updated
+            } catch {
+                try? FileManager.default.removeItem(at: temp)
+                problem = "Couldn't save the voice sample. \(error.localizedDescription)"
+                return nil
+            }
+        }
+        if let targetSingerID, let custom = singingSingers.first(where: { $0.id == targetSingerID }) {
+            let cleanNew = newName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let resolved = cleanNew.isEmpty ? custom.name : cleanNew
+            guard let voice = addVoice(id: custom.id, name: resolved, text: cleanText, from: source, trimStart: trimStart, trimEnd: trimEnd) else {
+                return nil
+            }
+            singingSingers.removeAll { $0.id == custom.id }
+            saveSingingSingers()
+            return voice
+        }
+        let cleanName = newName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !cleanName.isEmpty else {
+            problem = "Enter a name for the new singer."
+            return nil
+        }
+        guard let voice = addVoice(name: cleanName, text: cleanText, from: source, trimStart: trimStart, trimEnd: trimEnd) else {
+            return nil
+        }
+        if let i = songs.firstIndex(where: { $0.id == currentSongID }),
+           songs[i].defaultClipID == nil || singerName(songs[i].defaultClipID) == nil {
+            songs[i].defaultClipID = voice.id
+        }
+        return voice
+    }
+
+    func detectMelody() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.message = "Choose an isolated guide vocal aligned with the backing track."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let song = currentSong
+        engine.send("melody", ["source": url.path, "bpm": song.bpm, "offset": song.offset]) { [weak self] event in
+            guard let self, self.currentSong == song else { return }
+            guard let phrases = event.data["phrases"] as? [[String: Any]],
+                  let items = phrases.first?["notes"] as? [[String: Any]], !items.isEmpty else {
+                self.problem = event.message; return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Replace the current melody?"
+            alert.informativeText = "Detected \(items.count) notes. You can edit their pitches and timing after importing."
+            alert.addButton(withTitle: "Replace melody")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            var updated = song
+            updated.phrases = [SongPhrase(notes: items.map { item in
+                SongNote(beat: (item["beat"] as? NSNumber)?.doubleValue ?? 0,
+                         beats: (item["beats"] as? NSNumber)?.doubleValue ?? 1,
+                         midi: (item["midi"] as? NSNumber)?.intValue ?? 60, lyric: "")
+            })]
+            updated.fittedLyrics = nil
+            updated.lastNoteSources = nil
+            self.currentSong = updated
+        }
+    }
+
+    func suggestInstrumentals() {
+        let song = currentSong
+        guard let url = backingURL(of: song) else { return }
+        let seconds = (song.backingEnd ?? song.backingDuration) - song.backingStart
+        engine.send("timing", ["matchBacking": true, "suggestOnly": true, "backing": url.path,
+                               "backingStart": song.backingStart, "seconds": seconds, "bpm": song.bpm]) { [weak self] event in
+            guard let self, self.currentSong == song else { return }
+            guard let data = event.data["instrumentals"] else { self.problem = event.message; return }
+            let areas = InstrumentalArea.parse(data)
+            if areas.isEmpty { self.problem = "No clear quiet sections. Add a region at the playhead."; return }
+            self.currentSong.instrumentals = areas
+        }
+    }
+
+    func fitTiming(phraseIndex: Int? = nil, matchBacking: Bool = false) {
+        let song = currentSong
+        if song.phrases.count == 1,
+           song.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+           song.lyrics != song.fittedLyrics,
+           song.phrases[0].notes.allSatisfy({ $0.lyric.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            fitLyrics(targetPhraseIndex: 0) { [weak self] in self?.fitTiming(phraseIndex: phraseIndex, matchBacking: matchBacking) }
+            return
+        }
+        let seconds = (song.backingEnd ?? song.backingDuration) - song.backingStart
+        let notes = song.phrases.map { phrase in
+            ["notes": phrase.notes.map { ["beat": $0.beat, "beats": $0.beats] }]
+        }
+        var request: [String: Any] = ["bpm": song.bpm, "offset": song.offset, "seconds": seconds, "phrases": notes]
+        if let phraseIndex { request["phraseIndex"] = phraseIndex }
+        if matchBacking {
+            guard let url = backingURL(of: song) else { return }
+            request["matchBacking"] = true
+            request["timingOnly"] = true
+            request["instrumentals"] = (song.instrumentals ?? []).map { [$0.start, $0.end] }
+            request["backing"] = url.path
+            request["backingStart"] = song.backingStart
+            request["phrases"] = song.phrases.map { phrase in
+                ["notes": phrase.notes.map { ["beat": $0.beat, "beats": $0.beats, "lyric": $0.lyric] as [String: Any] }]
+            }
+        }
+        engine.send("timing", request) { [weak self] event in
+            guard let self, self.currentSong == song else { return }
+            guard let phrases = event.data["phrases"] as? [[String: [[String: Double]]]] else {
+                self.problem = event.message
+                return
+            }
+            var updated = song
+            if matchBacking {
+                guard let bpm = event.data["bpm"] as? Double, let origin = event.data["offset"] as? Double,
+                      let start = event.data["entrance"] as? Double, let end = event.data["finish"] as? Double else { return }
+                let alert = NSAlert()
+                alert.messageText = "Replace timing across the song?"
+                alert.informativeText = String(format: "%.2f BPM · vocals %.2f–%.2f s. This spreads lines across the trimmed backing, replacing manual timing and rests. Pitches and singers stay unchanged.", bpm, start, end)
+                alert.addButton(withTitle: "Apply timing")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn, self.currentSong == song else { return }
+                updated.bpm = bpm
+                updated.offset = origin
+            }
+            if let p = phraseIndex, phrases.indices.contains(p), updated.phrases.indices.contains(p) {
+                for (i, note) in (phrases[p]["notes"] ?? []).enumerated() {
+                    guard updated.phrases[p].notes.indices.contains(i),
+                          let beat = note["beat"], let beats = note["beats"] else { continue }
+                    updated.phrases[p].notes[i].beat = beat
+                    updated.phrases[p].notes[i].beats = beats
+                }
+            } else {
+                for (p, phrase) in phrases.enumerated() {
+                    guard updated.phrases.indices.contains(p) else { continue }
+                    for (i, note) in (phrase["notes"] ?? []).enumerated() {
+                        guard updated.phrases[p].notes.indices.contains(i),
+                              let beat = note["beat"], let beats = note["beats"] else { continue }
+                        updated.phrases[p].notes[i].beat = beat
+                        updated.phrases[p].notes[i].beats = beats
+                    }
+                }
+            }
+            self.currentSong = updated
+        }
+    }
+
+    func fitLyrics(targetPhraseIndex: Int? = nil, then: (() -> Void)? = nil) {
+        let song = currentSong
+        let rawText = song.lyrics ?? ""
+        guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            problem = "Enter lyrics first."
+            return
+        }
+        let payload = buildScoreDictionary(for: song, relativeToClips: false)
+        let allPayloadPhrases = payload["phrases"] as? [[String: Any]] ?? []
+        let targetPhrases: [[String: Any]] = {
+            if let p = targetPhraseIndex, allPayloadPhrases.indices.contains(p) {
+                return [allPayloadPhrases[p]]
+            }
+            return allPayloadPhrases
+        }()
+        let defaultMidi: Int = {
+            if let p = targetPhraseIndex, song.phrases.indices.contains(p),
+               let m = song.phrases[p].notes.first?.midi {
+                return m
+            }
+            return song.suggestedPitch ?? song.phrases.first?.notes.first?.midi ?? 60
+        }()
+        engine.send("lyrics", ["text": rawText, "phrases": targetPhrases, "midi": defaultMidi]) { [weak self] event in
+            guard let self, self.currentSong == song else { return }
+            guard let items = event.data["phrases"] as? [[String: Any]] else {
+                self.problem = event.message
+                return
+            }
+            var updated = song
+            if let p = targetPhraseIndex, updated.phrases.indices.contains(p) {
+                let prevEnd: Double = p > 0
+                    ? (updated.phrases[p - 1].notes.map { $0.beat + $0.beats }.max() ?? 0) + 0.5
+                    : 0
+                let existingStart = updated.phrases[p].notes.map(\.beat).min() ?? prevEnd
+                let baseBeat = p > 0 ? max(prevEnd, existingStart) : existingStart
+                var newNotes: [SongNote] = []
+                let flatRaw = items.flatMap { $0["notes"] as? [[String: Any]] ?? [] }
+                let existingCount = updated.phrases[p].notes.count
+                var cursor = baseBeat
+                for (i, note) in flatRaw.enumerated() {
+                    let beats = note["beats"] as? Double ?? 1
+                    let midi = note["midi"] as? Int ?? defaultMidi
+                    let lyric = note["lyric"] as? String ?? ""
+                    let beat = (i < existingCount) ? (note["beat"] as? Double ?? cursor) : cursor
+                    newNotes.append(SongNote(beat: beat, beats: beats, midi: midi, lyric: lyric))
+                    cursor = max(cursor, beat + beats)
+                }
+                if !newNotes.isEmpty {
+                    updated.phrases[p].notes = newNotes
+                    updated.phrases[p].lyrics = rawText
+                }
+            } else {
+                let lines = rawText.components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                updated.phrases = items.enumerated().map { idx, item in
+                    let notes = (item["notes"] as? [[String: Any]] ?? []).map { note in
+                        SongNote(beat: note["beat"] as? Double ?? 0, beats: note["beats"] as? Double ?? 1,
+                                 midi: note["midi"] as? Int ?? 60, lyric: note["lyric"] as? String ?? "")
+                    }
+                    let lineText = lines.indices.contains(idx) ? lines[idx] : nil
+                    return SongPhrase(voiceClipID: (item["voice"] as? String).flatMap(UUID.init), lyrics: lineText, notes: notes)
+                }
+            }
+            updated.fittedLyrics = rawText
+            updated.lastNoteSources = nil
+            self.currentSong = updated
+            then?()
+        }
+    }
+    func audio(of clip: SingingClip) -> URL { singingClipsFolder.appending(path: "\(clip.id)/\(clip.file)") }
+    func backingURL(of song: SongProject) -> URL? {
+        guard let file = song.backingFile else { return nil }
+        return singingBackingFolder.appending(path: "\(song.id)/\(file)")
+    }
+
+    private func songsChanged(from old: [SongProject]) {
+        guard !loadingFromDisk else { return }
+        let before = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for song in songs where before[song.id] != song {
+            let id = song.id
+            saving = true
+            songSaveTasks[id]?.cancel()
+            songSaveTasks[id] = Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                if !Task.isCancelled { saveSong(id) }
+            }
+        }
+    }
+
+    private func saveSong(_ id: UUID) {
+        songSaveTasks[id] = nil
+        if let song = songs.first(where: { $0.id == id }) {
+            encode(song, to: singingSongsFolder.appending(path: "\(id).json"))
+        }
+        saving = !saveTasks.isEmpty || !songSaveTasks.isEmpty
+    }
+
+    func newSong() {
+        let song = SongProject(defaultClipID: voices.first?.id)
+        songs.append(song)
+        currentSongID = song.id
+    }
+
+    func deleteSong(_ song: SongProject) {
+        songSaveTasks[song.id]?.cancel()
+        songSaveTasks[song.id] = nil
+        let file = singingSongsFolder.appending(path: "\(song.id).json")
+        if FileManager.default.fileExists(atPath: file.path) {
+            try? FileManager.default.trashItem(at: file, resultingItemURL: nil)
+        }
+        let backing = singingBackingFolder.appending(path: song.id.uuidString)
+        if FileManager.default.fileExists(atPath: backing.path) {
+            try? FileManager.default.trashItem(at: backing, resultingItemURL: nil)
+        }
+        songs.removeAll { $0.id == song.id }
+        if songs.isEmpty { newSong() } else if currentSongID == song.id { currentSongID = songs.first?.id }
+    }
+
+    @discardableResult
+    func addSingingClip(name: String, lyric: String, transcript: String? = nil, groupID: UUID? = nil, singerID: UUID? = nil, from source: URL, trimStart: Double, trimEnd: Double) -> SingingClip? {
+        let cleanLyric = lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clip = SingingClip(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cleanLyric : name.trimmingCharacters(in: .whitespacesAndNewlines),
+            lyric: cleanLyric,
+            file: "clip.wav", transcript: transcript, groupID: groupID, singerID: singerID
+        )
+        do {
+            let folder = singingClipsFolder.appending(path: clip.id.uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try trimAudio(from: source, start: trimStart, end: trimEnd, to: folder.appending(path: clip.file))
+        } catch {
+            problem = "Couldn't save the syllable clip. \(error.localizedDescription)"
+            return nil
+        }
+        encode(clip, to: singingClipsFolder.appending(path: "\(clip.id)/clip.json"))
+        singingClips.append(clip)
+        if selectedClipID == nil { selectedClipID = clip.id }
+        return clip
+    }
+
+    func assignClip(_ clipID: UUID, toSinger singerID: UUID?, beforeClipID: UUID? = nil) {
+        let updated = assignAndMoveClip(singingClips, clipID: clipID, toSingerID: singerID, beforeClipID: beforeClipID)
+        singingClips = updated
+        if let clip = updated.first(where: { $0.id == clipID }) {
+            encode(clip, to: singingClipsFolder.appending(path: "\(clip.id)/clip.json"))
+        }
+    }
+
+    func orderedClipsForPlayback() -> [SingingClip] {
+        var result: [SingingClip] = []
+        let knownIDs = Set(allSingers.map(\.id))
+        for singer in allSingers {
+            result.append(contentsOf: clips(forSinger: singer.id, in: singingClips))
+        }
+        result.append(contentsOf: singingClips.filter { clip in
+            clip.singerID == nil || !knownIDs.contains(clip.singerID!)
+        })
+        return result
+    }
+
+    func updateSingingClip(_ clip: SingingClip, trimStart: Double? = nil, trimEnd: Double? = nil) {
+        guard let i = singingClips.firstIndex(where: { $0.id == clip.id }) else { return }
+        let folder = singingClipsFolder.appending(path: clip.id.uuidString)
+        var updated = clip
+        if let start = trimStart, let end = trimEnd {
+            let source = audio(of: singingClips[i])
+            let temp = folder.appending(path: ".trim-\(UUID().uuidString).wav")
+            let target = folder.appending(path: "clip.wav")
+            do {
+                try trimAudio(from: source, start: start, end: end, to: temp)
+                if FileManager.default.fileExists(atPath: target.path) {
+                    try FileManager.default.removeItem(at: target)
+                }
+                try FileManager.default.moveItem(at: temp, to: target)
+                if singingClips[i].file != "clip.wav" { try? FileManager.default.removeItem(at: source) }
+                updated.file = "clip.wav"
+            } catch {
+                try? FileManager.default.removeItem(at: temp)
+                problem = "Couldn't trim the syllable clip. \(error.localizedDescription)"
+                return
+            }
+        }
+        singingClips[i] = updated
+        encode(updated, to: folder.appending(path: "clip.json"))
+    }
+
+    func deleteSingingClip(_ clip: SingingClip) {
+        do {
+            try FileManager.default.trashItem(at: singingClipsFolder.appending(path: clip.id.uuidString), resultingItemURL: nil)
+        } catch { problem = error.localizedDescription; return }
+        singingClips.removeAll { $0.id == clip.id }
+        clearSinger(clip.id)
+    }
+
+    private func clearSinger(_ id: UUID) {
+        for i in songs.indices {
+            if songs[i].defaultClipID == id { songs[i].defaultClipID = voices.first?.id ?? singingClips.first?.id }
+            for j in songs[i].phrases.indices where songs[i].phrases[j].voiceClipID == id {
+                songs[i].phrases[j].voiceClipID = nil
+            }
+        }
+    }
+
+    func importSingingClipFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.message = "Choose a short vocal sample containing a clear syllable."
+        if panel.runModal() == .OK, let url = panel.url { singingSheet = .importClip(url) }
+    }
+
+    func importBackingTrack() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.message = "Choose an original or authorized instrumental backing track."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var song = currentSong
+        let ext = url.pathExtension.lowercased()
+        let filename = UUID().uuidString + "." + (ext.isEmpty ? "wav" : ext)
+        let folder = singingBackingFolder.appending(path: song.id.uuidString)
+        let dest = folder.appending(path: filename)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: url, to: dest)
+        } catch {
+            problem = "Couldn't copy the backing track. \(error.localizedDescription)"
+            return
+        }
+        let duration = (try? AVAudioFile(forReading: dest)).map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
+        song.instrumentals = nil
+        song.backingFile = filename
+        song.backingName = url.lastPathComponent
+        song.backingDuration = duration
+        song.backingStart = 0
+        song.backingEnd = duration > 0 ? duration : nil
+        currentSong = song
+        engine.send("analyze", ["source": dest.path, "kind": "backing"]) { [weak self] event in
+            guard let self, let i = self.songs.firstIndex(where: { $0.id == song.id }),
+                  self.songs[i].backingFile == filename, self.songs[i].bpm == song.bpm,
+                  self.songs[i].offset == song.offset, self.songs[i].backingStart == 0,
+                  let bpm = event.data["bpm"] as? Double, let offset = event.data["offset"] as? Double,
+                  let start = event.data["start"] as? Double else { return }
+            self.songs[i].bpm = bpm
+            self.songs[i].offset = start + offset
+            if self.songs[i].instrumentals == nil {
+                self.songs[i].instrumentals = InstrumentalArea.parse(event.data["instrumentals"])
+            }
+        }
+    }
+
+    func importSongJSON() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.message = "Choose a singing score.json file."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw NSError(domain: "Narrator", code: 4, userInfo: [NSLocalizedDescriptionKey: "Score JSON must be an object."])
+            }
+            var song = currentSong
+            if let bpm = (json["bpm"] as? NSNumber)?.doubleValue { song.bpm = max(30, min(300, bpm)) }
+            if let offset = (json["offset"] as? NSNumber)?.doubleValue { song.offset = max(0, offset) }
+            if let bg = (json["backingGain"] as? NSNumber)?.doubleValue { song.backingGain = max(0, min(1, bg)) }
+            if let vg = (json["vocalGain"] as? NSNumber)?.doubleValue { song.vocalGain = max(0, min(2, vg)) }
+            if let rawPhrases = json["phrases"] as? [[String: Any]] {
+                let defaultName = json["defaultVoice"] as? String
+                func singer(_ name: String?) -> UUID? {
+                    guard let name else { return nil }
+                    if let id = UUID(uuidString: name),
+                       voices.contains(where: { $0.id == id }) || singingClips.contains(where: { $0.id == id }) { return id }
+                    return singingClips.first { $0.name == name || $0.lyric == name }?.id
+                }
+                if let id = singer(defaultName) { song.defaultClipID = id }
+                var imported: [SongPhrase] = []
+                for p in rawPhrases {
+                    let voiceName = p["voice"] as? String
+                    let clipID = singer(voiceName)
+                    let rawNotes = p["notes"] as? [[String: Any]] ?? []
+                    let notes: [SongNote] = rawNotes.compactMap { item in
+                        guard let beat = (item["beat"] as? NSNumber)?.doubleValue,
+                              let beats = (item["beats"] as? NSNumber)?.doubleValue,
+                              let midi = (item["midi"] as? NSNumber)?.intValue,
+                              let lyric = item["lyric"] as? String else { return nil }
+                        return SongNote(beat: beat, beats: beats, midi: max(40, min(81, midi)), lyric: lyric)
+                    }
+                    if !notes.isEmpty { imported.append(SongPhrase(voiceClipID: clipID, notes: notes)) }
+                }
+                if !imported.isEmpty { song.phrases = imported }
+            }
+            currentSong = song
+        } catch {
+            problem = "Couldn't import score JSON. \(error.localizedDescription)"
+        }
+    }
+
+    func exportSongJSON() {
+        let song = currentSong
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "\(song.displayTitle).score.json"
+            .replacingOccurrences(of: "[/:]", with: "-", options: .regularExpression)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let payload = buildScoreDictionary(for: song, relativeToClips: true)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: .atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            problem = "Couldn't export score JSON. \(error.localizedDescription)"
+        }
+    }
+
+    private func buildScoreDictionary(for song: SongProject, relativeToClips: Bool) -> [String: Any] {
+        var voicesDict: [String: [String: String]] = [:]
+        let defaultVoiceKey = (song.defaultClipID ?? voices.first?.id ?? singingClips.first?.id)?.uuidString ?? "default"
+        for singer in allSingers {
+            var map: [String: String] = [:]
+            for entry in clips(forSinger: singer.id, in: singingClips) where map[entry.lyric] == nil || entry.renderReplacement == true || entry.lyric.hasPrefix("sustain-") {
+                map[entry.lyric] = relativeToClips
+                    ? "\(entry.id.uuidString)/\(URL(fileURLWithPath: entry.file).lastPathComponent)"
+                    : audio(of: entry).path
+            }
+            voicesDict[singer.id.uuidString] = map
+        }
+        // Keep legacy clip-ID lookup for any older songs that directly reference a clip ID.
+        for clip in singingClips where voicesDict[clip.id.uuidString] == nil {
+            let key = clip.id.uuidString
+            let related = relatedSingingClips(clip, in: singingClips) + singingClips.filter { $0.singerID == clip.id }
+            var map: [String: String] = [:]
+            for entry in related where map[entry.lyric] == nil || entry.renderReplacement == true {
+                map[entry.lyric] = relativeToClips
+                    ? "\(entry.id.uuidString)/\(URL(fileURLWithPath: entry.file).lastPathComponent)"
+                    : audio(of: entry).path
+            }
+            voicesDict[key] = map
+        }
+        var phrasesOut: [[String: Any]] = []
+        for phrase in song.phrases {
+            var item: [String: Any] = [
+                "notes": phrase.notes.map { [
+                    "beat": $0.beat, "beats": $0.beats, "midi": $0.midi, "lyric": $0.lyric
+                ] as [String: Any] }
+            ]
+            if let v = phrase.voiceClipID {
+                item["voice"] = v.uuidString
+            }
+            phrasesOut.append(item)
+        }
+        var score: [String: Any] = [
+            "bpm": song.bpm,
+            "offset": song.offset,
+            "defaultVoice": defaultVoiceKey,
+            "voices": voicesDict,
+            "phrases": phrasesOut,
+            "backingStart": song.backingStart,
+            "backingGain": song.backingGain,
+            "vocalGain": song.vocalGain,
+        ]
+        if let end = song.backingEnd, end > song.backingStart {
+            score["backingEnd"] = end
+        }
+        return score
+    }
+
+    func renderCurrentSong() {
+        guard ready, !singingBusy else { return }
+        let song = currentSong
+        if song.phrases.count == 1,
+           song.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+           song.lyrics != song.fittedLyrics,
+           song.phrases[0].notes.allSatisfy({ $0.lyric.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            fitLyrics(targetPhraseIndex: 0) { [weak self] in self?.renderCurrentSong() }
+            return
+        }
+        if let warning = song.scoreWarning { problem = warning; return }
+        guard let backing = backingURL(of: song), FileManager.default.fileExists(atPath: backing.path) else {
+            problem = "Import a backing track first."
+            return
+        }
+        guard !voices.isEmpty || !singingClips.isEmpty else {
+            problem = "Add a voice in Narration first."
+            return
+        }
+        let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+        let takeDir = singingTakesFolder.appending(path: "\(song.id)/\(stamp)")
+        var score = buildScoreDictionary(for: song, relativeToClips: false)
+        let used = Set(song.phrases.compactMap(\.voiceClipID) + [song.defaultClipID ?? voices.first?.id].compactMap { $0 })
+        var references: [String: [String: String]] = [:]
+        for voice in voices where used.contains(voice.id) {
+            references[voice.id.uuidString] = ["audio": audio(of: voice).path, "text": voice.text]
+        }
+        for custom in singingSingers where used.contains(custom.id) && references[custom.id.uuidString] == nil {
+            if let firstClip = clips(forSinger: custom.id, in: singingClips).first {
+                references[custom.id.uuidString] = ["audio": audio(of: firstClip).path, "text": firstClip.lyric]
+            }
+        }
+        for clip in singingClips where used.contains(clip.id) {
+            references[clip.id.uuidString] = ["audio": audio(of: clip).path, "text": clip.lyric]
+        }
+        score["references"] = references
+        score["useSungVowels"] = song.useSungVowels ?? false
+        if song.preferPhrases == true {
+            score["phraseVoices"] = voices.map { $0.id.uuidString }
+        }
+        let phraseLines = song.phrases.compactMap { p -> String? in
+            let t = p.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return t.isEmpty ? nil : t
+        }
+        if phraseLines.count == song.phrases.count && !phraseLines.isEmpty {
+            score["phraseText"] = phraseLines.joined(separator: "\n")
+        } else if song.lyrics == song.fittedLyrics {
+            score["phraseText"] = song.fittedLyrics
+        }
+        singingBusy = true
+        singingStopping = false
+        singingProgress = nil
+        singingProgressMessage = "Preparing phrases"
+        player.stop()
+        engine.send("sing", [
+            "interactive": true,
+            "score": score,
+            "backing": backing.path,
+            "baseDir": singingClipsFolder.path,
+            "output": takeDir.path,
+        ]) { [weak self] event in
+            guard let self else { return }
+            if event.name == "needClip" {
+                guard !self.singingStopping,
+                      let token = event.data["token"] as? String,
+                      let singer = (event.data["voice"] as? String).flatMap(UUID.init(uuidString:)),
+                      let lyric = event.data["lyric"] as? String,
+                      let hint = event.data["hint"] as? String,
+                      let midi = event.data["midi"] as? Int,
+                      let index = event.data["index"] as? Int,
+                      let total = event.data["total"] as? Int else { self.stopSinging(); return }
+                self.singingProgressMessage = "Paused for “\(lyric)”"
+                self.neededClip = NeededClip(id: token, singer: singer, lyric: lyric, hint: hint,
+                                             midi: midi, number: index+1, total: total)
+                return
+            }
+            if event.name == "progress" {
+                self.singingProgressMessage = event.message
+                if let done = event.data["done"] as? Int, let total = event.data["total"] as? Int, total > 0 {
+                    self.singingProgress = event.message == "Preparing phrases" ? 0.25 * Double(done) / Double(total) : 0.25 + 0.75 * Double(done) / Double(total)
+                }
+                return
+            }
+            self.neededClip = nil
+            self.singingBusy = false
+            self.singingProgress = nil
+            self.singingStopping = false
+            if event.name == "done" {
+                let vocal = event.data["vocal"] as? String
+                let mix = event.data["mix"] as? String
+                let secs = event.data["seconds"] as? Double ?? 0
+                if let i = self.songs.firstIndex(where: { $0.id == song.id }) {
+                    self.songs[i].lastVocalPath = vocal
+                    self.songs[i].lastMixPath = mix
+                    self.songs[i].lastDuration = secs
+                    self.songs[i].lastNoteSources = event.data["noteSources"] as? [String]
+                    self.lastRenderedSongFingerprint[song.id] = songRenderFingerprint(song)
+                }
+                if let mix {
+                    self.player.load(URL(fileURLWithPath: mix), key: "sing-mix-\(song.id)",
+                                     title: "\(song.displayTitle) (Mix)", detail: "Singing take", play: true)
+                }
+            } else if event.name == "cancelled" {
+                // Clean cancellation — no error alert needed.
+            } else {
+                self.problem = event.message
+            }
+        }
+    }
+
+    func isMixOutdated(for song: SongProject) -> Bool {
+        guard song.lastMixPath != nil, let rendered = lastRenderedSongFingerprint[song.id] else { return false }
+        return rendered != songRenderFingerprint(song)
+    }
+
+    func playClip(_ clip: SingingClip, sequential: Bool) {
+        selectedClipID = clip.id
+        sequentialClipPlayback = sequential
+        player.toggle(audio(of: clip), key: "clip-\(clip.id)", title: clip.name, detail: "Syllable “\(clip.lyric)”")
+    }
+
+    func toggleClipSequencePlayback() {
+        let ordered = orderedClipsForPlayback()
+        guard !ordered.isEmpty else { return }
+        if let key = player.key, key.hasPrefix("clip-"), player.playing {
+            sequentialClipPlayback = false
+            player.toggle()
+            return
+        }
+        let target: SingingClip = {
+            if let id = selectedClipID, let match = ordered.first(where: { $0.id == id }) {
+                return match
+            }
+            return ordered[0]
+        }()
+        playClip(target, sequential: true)
+    }
+
+    func selectPreviousClip() {
+        let ordered = orderedClipsForPlayback()
+        guard !ordered.isEmpty else { return }
+        let idx = ordered.firstIndex(where: { $0.id == selectedClipID }) ?? 0
+        let prev = (idx - 1 + ordered.count) % ordered.count
+        let clip = ordered[prev]
+        selectedClipID = clip.id
+        let keepPlaying = (player.key?.hasPrefix("clip-") == true && player.playing)
+        if keepPlaying {
+            playClip(clip, sequential: sequentialClipPlayback)
+        }
+    }
+
+    func selectNextClip() {
+        let ordered = orderedClipsForPlayback()
+        guard !ordered.isEmpty else { return }
+        let idx = ordered.firstIndex(where: { $0.id == selectedClipID }) ?? -1
+        let next = (idx + 1) % ordered.count
+        let clip = ordered[next]
+        selectedClipID = clip.id
+        let keepPlaying = (player.key?.hasPrefix("clip-") == true && player.playing)
+        if keepPlaying {
+            playClip(clip, sequential: sequentialClipPlayback)
+        }
+    }
+
+    func toggleBackingPlayback() {
+        let song = currentSong
+        guard let url = backingURL(of: song) else { return }
+        let start = max(0, song.backingStart)
+        let end = max(start + 0.1, song.backingEnd ?? song.backingDuration)
+        player.playRange(url, key: "backing-\(song.id)",
+                         title: song.backingName ?? "Backing track",
+                         detail: "Trimmed backing", start: start, end: end)
+    }
+
+    func toggleMelodyPlayback() {
+        let song = currentSong
+        let mixKey = "sing-mix-\(song.id)"
+        let vocalKey = "sing-vocal-\(song.id)"
+        let rollMixKey = "roll-mix-\(song.id)"
+        let rollBackingKey = "roll-backing-\(song.id)"
+        if player.isPlaying(rollMixKey) || player.isPlaying(rollBackingKey)
+            || player.isPlaying(mixKey) || player.isPlaying(vocalKey) {
+            player.toggle()
+            return
+        }
+        let seconds = max(0, (song.backingEnd ?? song.backingDuration) - song.backingStart)
+        if let mixPath = song.lastMixPath, FileManager.default.fileExists(atPath: mixPath) {
+            let end = max(melodyPlayhead + 0.1, song.lastDuration > 0 ? song.lastDuration : seconds)
+            let start = melodyPlayhead >= end - 0.05 ? 0 : melodyPlayhead
+            if start == 0 { melodyPlayhead = 0 }
+            player.playRange(URL(fileURLWithPath: mixPath), key: rollMixKey,
+                             title: "\(song.displayTitle) (Mix)", detail: "Singing take",
+                             start: start, end: end)
+        } else if let backingURL = backingURL(of: song) {
+            let end = song.backingEnd ?? song.backingDuration
+            let start = min(max(song.backingStart, song.backingStart + melodyPlayhead), max(song.backingStart, end - 0.1))
+            let actualStart = start >= end - 0.05 ? song.backingStart : start
+            if actualStart == song.backingStart { melodyPlayhead = 0 }
+            player.playRange(backingURL, key: rollBackingKey,
+                             title: song.backingName ?? "Backing track", detail: "Backing preview",
+                             start: actualStart, end: end)
+        }
+    }
+
+    func previewCleanedClip(from source: URL, completion: @escaping (Result<(url: URL, meta: [String: Any]), Error>) -> Void) {
+        let dest = FileManager.default.temporaryDirectory.appending(path: "guided-clean-\(UUID().uuidString).wav")
+        engine.send("clean_clip", ["source": source.path, "output": dest.path]) { event in
+            if event.name == "done" {
+                completion(.success((dest, event.data)))
+            } else {
+                let err = NSError(domain: "Narrator", code: 5, userInfo: [NSLocalizedDescriptionKey: event.message])
+                completion(.failure(err))
+            }
+        }
+    }
+
+    @discardableResult
+    func saveCleanedSingingClip(name: String, lyric: String, groupID: UUID, singerID: UUID? = nil, cleanedURL: URL, replacement: Bool = false) -> SingingClip? {
+        let cleanLyric = lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clip = SingingClip(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cleanLyric : name.trimmingCharacters(in: .whitespacesAndNewlines),
+            lyric: cleanLyric,
+            file: "clip.wav",
+            transcript: cleanLyric,
+            groupID: groupID,
+            singerID: singerID,
+            renderReplacement: replacement ? true : nil
+        )
+        do {
+            let folder = singingClipsFolder.appending(path: clip.id.uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let target = folder.appending(path: clip.file)
+            try FileManager.default.copyItem(at: cleanedURL, to: target)
+            try writeJSONWithBackup(JSONEncoder().encode(clip), to: folder.appending(path: "clip.json"))
+        } catch {
+            problem = "Couldn't save the cleaned clip. \(error.localizedDescription)"
+            return nil
+        }
+        singingClips.append(clip)
+        if selectedClipID == nil { selectedClipID = clip.id }
+        return clip
+    }
+
+    func resumeSinging(_ request: NeededClip, cleaned: URL) {
+        guard neededClip?.id == request.id, singingBusy, !singingStopping else { return }
+        let legacy = singingClip(request.singer)
+        guard let clip = saveCleanedSingingClip(name: "Render · " + request.lyric, lyric: request.lyric,
+            groupID: legacy?.groupID ?? UUID(), singerID: legacy?.singerID ?? request.singer,
+            cleanedURL: cleaned, replacement: true) else { return }
+        do {
+            try engine.supplyClip(token: request.id, path: audio(of: clip).path)
+            neededClip = nil
+            singingProgressMessage = "Rendering notes"
+        } catch {
+            stopSinging()
+            problem = error.localizedDescription
+        }
+    }
+
+    func stopSinging() {
+        neededClip = nil
+        guard singingBusy else { return }
+        singingStopping = true
+        engine.cancel()
+    }
+
+    private func saveSeedVCConfig() {
+        guard !loadingFromDisk else { return }
+        if let data = try? JSONEncoder().encode(seedVC) {
+            UserDefaults.standard.set(data, forKey: "seedVCConfig")
+        }
+    }
+
+    func chooseSeedVCDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose your local Seed-VC folder containing inference.py."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let inference = url.appending(path: "inference.py")
+        guard FileManager.default.fileExists(atPath: inference.path) else {
+            problem = "That folder does not contain inference.py."
+            return
+        }
+        var next = seedVC
+        next.directory = url.path
+        let fm = FileManager.default
+        if next.pythonPath.isEmpty || !fm.isExecutableFile(atPath: next.pythonPath) {
+            let candidates = [
+                url.deletingLastPathComponent().appending(path: "seed-vc-env/bin/python"),
+                url.appending(path: ".venv/bin/python"),
+            ]
+            if let match = candidates.first(where: { fm.isExecutableFile(atPath: $0.path) }) {
+                next.pythonPath = match.path
+            }
+        }
+        seedVC = next
+    }
+
+    func chooseSeedVCPython() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.showsHiddenFiles = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the Python executable inside your Seed-VC environment."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard FileManager.default.isExecutableFile(atPath: url.path) else {
+            problem = "The selected file is not executable."
+            return
+        }
+        seedVC.pythonPath = url.path
+    }
+
+    func chooseSongGuideFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose an optional guide vocal audio file for Seed-VC refinement."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        currentSong.seedVCGuidePath = url.path
+    }
+
+    func refineCurrentSongWithSeedVC() {
+        guard ready, !singingBusy else { return }
+        let config = seedVC
+        guard config.isConfigured else {
+            problem = "Choose your external Seed-VC folder and Python executable first."
+            return
+        }
+        let song = currentSong
+        guard let backing = backingURL(of: song), FileManager.default.fileExists(atPath: backing.path) else {
+            problem = "Import a backing track first."
+            return
+        }
+        let targetID = song.defaultClipID ?? voices.first?.id ?? singingClips.first?.id
+        let targetURL: URL? = voice(targetID).map { audio(of: $0) }
+            ?? singingClip(targetID).map { audio(of: $0) }
+        guard let targetURL, FileManager.default.fileExists(atPath: targetURL.path) else {
+            problem = "Choose a default singer with a local audio file first."
+            return
+        }
+        let sourcePath: String? = {
+            if let guide = song.seedVCGuidePath, !guide.isEmpty,
+               FileManager.default.fileExists(atPath: guide) {
+                return guide
+            }
+            if let vocal = song.lastVocalPath, FileManager.default.fileExists(atPath: vocal) {
+                return vocal
+            }
+            return nil
+        }()
+        guard let sourcePath else {
+            problem = "Render a vocal stem or choose a guide vocal first."
+            return
+        }
+        let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+        let takeDir = singingTakesFolder.appending(path: "\(song.id)/\(stamp)-seedvc")
+        var payload: [String: Any] = [
+            "sourceVocal": sourcePath,
+            "targetVoice": targetURL.path,
+            "backing": backing.path,
+            "output": takeDir.path,
+            "seedvcPython": config.pythonPath,
+            "seedvcDir": config.directory,
+            "steps": max(4, min(100, config.steps)),
+            "semiToneShift": max(-12, min(12, config.semiToneShift)),
+            "cfgRate": 0.7,
+            "backingStart": song.backingStart,
+            "backingGain": song.backingGain,
+            "vocalGain": song.vocalGain,
+            "offline": config.offlineOnly,
+        ]
+        if let end = song.backingEnd, end > song.backingStart {
+            payload["backingEnd"] = end
+        }
+        singingBusy = true
+        seedVCRefining = true
+        singingStopping = false
+        player.stop()
+        engine.send("refine_seedvc", payload) { [weak self] event in
+            guard let self else { return }
+            self.singingBusy = false
+            self.seedVCRefining = false
+            self.singingStopping = false
+            if event.name == "done" {
+                let vocal = event.data["vocal"] as? String
+                let mix = event.data["mix"] as? String
+                let secs = event.data["seconds"] as? Double ?? 0
+                if let i = self.songs.firstIndex(where: { $0.id == song.id }) {
+                    self.songs[i].lastVocalPath = vocal
+                    self.songs[i].lastMixPath = mix
+                    self.songs[i].lastDuration = secs
+                    self.lastRenderedSongFingerprint[song.id] = songRenderFingerprint(self.songs[i])
+                }
+                if let mix {
+                    self.player.load(URL(fileURLWithPath: mix), key: "sing-mix-\(song.id)",
+                                     title: "\(song.displayTitle) (Mix)", detail: "Refined with Seed-VC", play: true)
+                }
+            } else if event.name == "cancelled" {
+                // Clean cancellation — no error alert needed.
+            } else {
+                self.problem = event.message
+            }
+        }
+    }
+
+    func exportCurrentSong(stem: String, type: String) {
+        guard let root else { return }
+        let song = currentSong
+        guard let source = (stem == "vocal" ? song.lastVocalPath : song.lastMixPath),
+              FileManager.default.fileExists(atPath: source) else {
+            problem = "Render a mix first."
+            return
+        }
+        let output = root.appending(path: "Output")
+        try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let panel = NSSavePanel()
+        panel.directoryURL = output
+        let label = stem == "vocal" ? "Vocal" : "Mix"
+        panel.nameFieldStringValue = "\(song.displayTitle) \(label)"
+            .replacingOccurrences(of: "[/:]", with: "-", options: .regularExpression) + "." + type
+        panel.allowedContentTypes = [type == "mp3" ? .mp3 : .wav]
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        exporting = true
+        engine.send("export_audio", [
+            "source": source,
+            "path": dest.path,
+            "title": "\(song.displayTitle) \(label)",
+            "author": current.author,
+        ]) { [weak self] event in
+            self?.exporting = false
+            if event.name == "done" {
+                NSWorkspace.shared.activateFileViewerSelecting([dest])
+            } else {
+                self?.problem = event.message
+            }
+        }
+    }
 
     // MARK: Engine
 

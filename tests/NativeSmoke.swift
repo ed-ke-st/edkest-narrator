@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // Compile against the production project models without instantiating Store,
 // touching the user's library, launching SwiftUI or requesting the microphone.
@@ -38,6 +39,218 @@ struct NativeSmoke {
         edited.applyAssignments([["ruleIndex": 0, "text": "New text again", "occurrence": 0]])
         precondition(edited.previousText == nil && edited.assignments?.first?.voiceID == voice)
         precondition(edited.assignments?.first?.text == edited.text)
-        print("Native chapter names, language switching, ending and project persistence passed.")
+        // Singing models and trimAudio helper
+        precondition(midiName(60) == "C4" && midiName(40) == "E2" && midiName(81) == "A5")
+        // A text field binding can be read after its region is removed.
+        var regions = [ClipRegion(start: 0, end: 1, lyric: "ah"),
+                       ClipRegion(start: 1, end: 2, lyric: "oh")]
+        let collection = Binding<[ClipRegion]>(get: { regions }, set: { regions = $0 })
+        let firstRegion = regions[0].id, secondRegion = regions[1].id
+        let firstText = clipRegionLyricBinding(collection, id: firstRegion)
+        let secondText = clipRegionLyricBinding(collection, id: secondRegion)
+        regions.removeFirst()
+        precondition(firstText.wrappedValue.isEmpty && secondText.wrappedValue == "oh")
+        firstText.wrappedValue = "late update"
+        secondText.wrappedValue = "new"
+        precondition(regions.count == 1 && regions[0].lyric == "new")
+        regions.removeAll()
+        precondition(secondText.wrappedValue.isEmpty)
+        secondText.wrappedValue = "late update"
+        precondition(regions.isEmpty)
+        let clip = SingingClip(name: "Lead", lyric: "ah", file: "clip.wav")
+        let group = UUID()
+        let groupedA = SingingClip(name: "A", lyric: "ah", file: "a.wav", groupID: group)
+        let groupedB = SingingClip(name: "B", lyric: "oh", file: "b.wav", groupID: group)
+        precondition(relatedSingingClips(groupedA, in: [clip, groupedA, groupedB]).map(\.id) == [groupedA.id, groupedB.id])
+        precondition(relatedSingingClips(clip, in: [clip, groupedA]).map(\.id) == [clip.id])
+        let groupedData = try JSONEncoder().encode(groupedA)
+        let groupedReloaded = try JSONDecoder().decode(SingingClip.self, from: groupedData)
+        precondition(groupedReloaded == groupedA)
+        let singerID = UUID(), otherID = UUID()
+        let syllableClip = SingingClip(name: "A", lyric: "ah", file: "a.wav", singerID: singerID)
+        let checkSong = SongProject(defaultClipID: singerID, phrases: [SongPhrase(notes: [SongNote(lyric: "ah"), SongNote(lyric: "s")]), SongPhrase(voiceClipID: otherID, notes: [SongNote(lyric: "ah")])])
+        precondition(missingSongClips(song: checkSong, singerID: singerID, clips: [syllableClip]) == ["s"])
+        precondition(missingSongClips(song: checkSong, singerID: otherID, clips: [syllableClip]) == ["ah"])
+        precondition(riskySyllables(song: checkSong, clips: [syllableClip]) == ["s"])
+        let consonantClip = SingingClip(name: "S", lyric: " S ", file: "s.wav", singerID: singerID)
+        precondition(riskySyllables(song: checkSong, clips: [syllableClip, consonantClip]).isEmpty)
+        var otherSinger = checkSong
+        otherSinger.phrases[0].voiceClipID = otherID
+        precondition(riskySyllables(song: otherSinger, clips: [syllableClip, consonantClip]) == ["s"])
+        let song = SongProject(
+            title: "Demo", bpm: 110, offset: 0.2,
+            backingStart: 0.5, backingEnd: 4.5, backingGain: 0.65, vocalGain: 1.1,
+            defaultClipID: clip.id,
+            phrases: [SongPhrase(voiceClipID: clip.id, notes: [SongNote(beat: 0, beats: 1, midi: 60, lyric: "ah")])]
+        )
+        precondition(song.scoreWarning == nil)
+        var overlap = song
+        overlap.phrases.append(song.phrases[0])
+        precondition(overlap.scoreWarning?.contains("Fit timing") == true)
+        let songData = try JSONEncoder().encode(song)
+        let loadedSong = try JSONDecoder().decode(SongProject.self, from: songData)
+        precondition(loadedSong == song && loadedSong.displayTitle == "Demo" && loadedSong.lastNoteSources == nil)
+        var sourcedSong = song
+        sourcedSong.lastNoteSources = ["recording", "clip", "tts-phrase", "tts-word"]
+        let reloadedSourced = try JSONDecoder().decode(SongProject.self, from: try JSONEncoder().encode(sourcedSong))
+        precondition(reloadedSourced.lastNoteSources == sourcedSong.lastNoteSources)
+        precondition(sourceLabel("recording") == "Recording" && sourceLabel("tts-word") == "TTS word")
+        precondition(sourceSummary(sourcedSong.lastNoteSources!) == "Sources: 1 Recording · 1 Clip · 1 TTS phrase · 1 TTS word")
+        // Piano roll resize snapping and zoom helpers
+        precondition(snappedNoteBeats(1.0, deltaPixels: 16, beatWidth: 64) == 1.25)
+        precondition(snappedNoteBeats(0.5, deltaPixels: -100, beatWidth: 64) == 0.25)
+        precondition(snappedNoteBeats(1.0, deltaPixels: 32, beatWidth: 128) == 1.25)
+        precondition(rollZoomWidth(current: 64, step: 1) == 96)
+        precondition(rollZoomWidth(current: 64, step: -1) == 48)
+        precondition(rollZoomWidth(current: 32, step: -1) == 32)
+        precondition(rollZoomWidth(current: 160, step: 1) == 160)
+        // Verify trimAudio on a temporary 2-second synthetic WAV
+        let tmp = FileManager.default.temporaryDirectory.appending(path: "smoke-trim-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let src = tmp.appending(path: "src.wav"), dst = tmp.appending(path: "dst.wav")
+        var header = Data()
+        let rate: UInt32 = 24000, samples: UInt32 = 48000
+        let dataBytes = samples * 2
+        header.append(contentsOf: "RIFF".utf8)
+        var riffSize = (36 + dataBytes).littleEndian; header.append(Data(bytes: &riffSize, count: 4))
+        header.append(contentsOf: "WAVEfmt ".utf8)
+        var fmtSize: UInt32 = 16; fmtSize = fmtSize.littleEndian; header.append(Data(bytes: &fmtSize, count: 4))
+        var pcm: UInt16 = 1; pcm = pcm.littleEndian; header.append(Data(bytes: &pcm, count: 2))
+        var ch: UInt16 = 1; ch = ch.littleEndian; header.append(Data(bytes: &ch, count: 2))
+        var sr = rate.littleEndian; header.append(Data(bytes: &sr, count: 4))
+        var br = (rate * 2).littleEndian; header.append(Data(bytes: &br, count: 4))
+        var ba: UInt16 = 2; ba = ba.littleEndian; header.append(Data(bytes: &ba, count: 2))
+        var bits: UInt16 = 16; bits = bits.littleEndian; header.append(Data(bytes: &bits, count: 2))
+        header.append(contentsOf: "data".utf8)
+        var dSize = dataBytes.littleEndian; header.append(Data(bytes: &dSize, count: 4))
+        header.append(Data(count: Int(dataBytes)))
+        try header.write(to: src)
+        try trimAudio(from: src, start: 0.25, end: 1.25, to: dst)
+        let trimmedWave = waveform(dst)
+        precondition(trimmedWave != nil && abs((trimmedWave?.seconds ?? 0) - 1.0) < 0.05)
+        // Corrupt JSON recovery with backup and without backup
+        let recDir = tmp.appending(path: "recovery")
+        let quarantine = tmp.appending(path: "Corrupt")
+        try FileManager.default.createDirectory(at: recDir, withIntermediateDirectories: true)
+        let songURL = recDir.appending(path: "demo.json")
+        let validBytes = try JSONEncoder().encode(song)
+        try writeJSONWithBackup(validBytes, to: songURL)
+        try writeJSONWithBackup(validBytes, to: songURL) // creates .backup
+        precondition(FileManager.default.fileExists(atPath: jsonBackupURL(for: songURL).path))
+        try Data("{not valid json".utf8).write(to: songURL, options: .atomic)
+        let recovered = loadJSONWithRecovery(SongProject.self, from: songURL, quarantineDir: quarantine)
+        precondition(recovered.value == song && recovered.notice?.contains("backup") == true)
+        let corruptFiles = (try? FileManager.default.contentsOfDirectory(atPath: quarantine.path)) ?? []
+        precondition(corruptFiles.count == 1)
+        // Without backup
+        let orphanURL = recDir.appending(path: "orphan.json")
+        try Data("{broken".utf8).write(to: orphanURL, options: .atomic)
+        let orphan = loadJSONWithRecovery(SongProject.self, from: orphanURL, quarantineDir: quarantine)
+        precondition(orphan.value == nil && orphan.notice?.contains("Corrupt/") == true)
+        // Optional external Seed-VC config defaults, validation and Codable round-trip
+        let defaultVC = SeedVCConfig()
+        precondition(defaultVC.steps == 35 && defaultVC.semiToneShift == 0 && defaultVC.offlineOnly && !defaultVC.isConfigured)
+        let fakeVCDir = tmp.appending(path: "fake-seedvc")
+        try FileManager.default.createDirectory(at: fakeVCDir, withIntermediateDirectories: true)
+        try Data("# mock".utf8).write(to: fakeVCDir.appending(path: "inference.py"))
+        let fakePy = tmp.appending(path: "python-mock")
+        try Data("#!/bin/sh\n".utf8).write(to: fakePy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakePy.path)
+        let configuredVC = SeedVCConfig(directory: fakeVCDir.path, pythonPath: fakePy.path, steps: 25, semiToneShift: -2, offlineOnly: true)
+        precondition(configuredVC.isConfigured)
+        let reloadedVC = try JSONDecoder().decode(SeedVCConfig.self, from: try JSONEncoder().encode(configuredVC))
+        precondition(reloadedVC == configuredVC)
+        var guidedSong = song
+        guidedSong.useSungVowels = true
+        guidedSong.seedVCGuidePath = dst.path
+        let reloadedGuided = try JSONDecoder().decode(SongProject.self, from: try JSONEncoder().encode(guidedSong))
+        precondition(reloadedGuided.seedVCGuidePath == dst.path && reloadedGuided.useSungVowels == true)
+        let profile = guidedSyllableItems(kind: .profile, song: song, existingClips: [])
+        precondition(profile.map(\.lyric) == ["ah", "eh", "ee", "oh", "oo"])
+        // Guided syllable packs, roll zoom clamping, and render fingerprint
+        let solfege = guidedSyllableItems(kind: .solfege, song: song, existingClips: [])
+        precondition(solfege.count == 7 && solfege.map(\.lyric) == ["do", "re", "mi", "fa", "so", "la", "ti"])
+        precondition(solfege.compactMap(\.midi) == [60, 62, 64, 65, 67, 69, 71])
+        let vowels = guidedSyllableItems(kind: .vowels, song: song, existingClips: [])
+        precondition(vowels.count == 8)
+        var missingSong = song
+        missingSong.phrases = [SongPhrase(notes: [
+            SongNote(beat: 0, beats: 1, midi: 60, lyric: "AH"),
+            SongNote(beat: 1, beats: 1, midi: 62, lyric: "new"),
+            SongNote(beat: 2, beats: 1, midi: 64, lyric: "New"),
+            SongNote(beat: 3, beats: 1, midi: 65, lyric: "day"),
+        ])]
+        let missing = guidedSyllableItems(kind: .songMissing, song: missingSong, existingClips: [clip])
+        precondition(missing.map(\.lyric) == ["new", "day"])
+        precondition(clampedRollBeatWidth(10) == 32 && clampedRollBeatWidth(250) == 160 && clampedRollBeatWidth(88) == 88)
+        var modifiedSong = song
+        modifiedSong.bpm = song.bpm + 5
+        precondition(songRenderFingerprint(song) != songRenderFingerprint(modifiedSong))
+        // Singer clip grouping, assignment, phrase reordering and note moving
+        let singerA = UUID(), singerB = UUID()
+        let c1 = SingingClip(name: "A · do", lyric: "do", file: "1.wav", singerID: singerA)
+        let c2 = SingingClip(name: "A · re", lyric: "re", file: "2.wav", singerID: singerA)
+        let c3 = SingingClip(name: "U · ah", lyric: "ah", file: "3.wav", singerID: nil)
+        let reloadedC1 = try JSONDecoder().decode(SingingClip.self, from: try JSONEncoder().encode(c1))
+        precondition(reloadedC1.singerID == singerA)
+        let reassigned = assignAndMoveClip([c1, c2, c3], clipID: c3.id, toSingerID: singerB, beforeClipID: c2.id)
+        precondition(reassigned.map(\.id) == [c1.id, c3.id, c2.id])
+        precondition(clips(forSinger: singerB, in: reassigned).map(\.id) == [c3.id])
+        let pA = SongPhrase(notes: [
+            SongNote(beat: 0, beats: 1, midi: 60, lyric: "one"),
+            SongNote(beat: 1, beats: 0.5, midi: 62, lyric: "two"),
+        ])
+        let pB = SongPhrase(notes: [
+            SongNote(beat: 2, beats: 1, midi: 64, lyric: "three"),
+        ])
+        let reordered = reorderPhrases([pA, pB], from: 1, to: 0)
+        precondition(reordered[0].id == pB.id && reordered[1].id == pA.id)
+        precondition(reordered[0].notes[0].beat == 0)
+        precondition(reordered[1].notes[0].beat == 1.5 && reordered[1].notes[1].beat == 2.5)
+        // Cross-phrase note move + refusing to empty a 1-note phrase
+        let refused = moveSongNote([pA, pB], fromPhrase: 1, fromNote: 0, toPhrase: 0, toNote: 0)
+        precondition(refused[1].notes.count == 1)
+        let samePhrase = moveSongNote([pA, pB], fromPhrase: 0, fromNote: 1, toPhrase: 0, toNote: 0)
+        precondition(samePhrase[0].notes.map(\.lyric) == ["two", "one"])
+        precondition(samePhrase[0].notes.map(\.beat) == [0, 0.5])
+        let movedNote = moveSongNote([pA, pB], fromPhrase: 0, fromNote: 1, toPhrase: 1, toNote: 0)
+        precondition(movedNote[0].notes.count == 1 && movedNote[1].notes.count == 2)
+        precondition(movedNote[1].notes[0].lyric == "two" && movedNote[1].notes[1].lyric == "three")
+        precondition(movedNote[1].notes[0].beat == 2.0 && movedNote[1].notes[1].beat == 2.5)
+        // Custom SingerProfile, combinedSingers promotion dedup, and shared reading prompts
+        let customSinger = SingerProfile(name: "Clip Singer")
+        let reloadedSinger = try JSONDecoder().decode(SingerProfile.self, from: try JSONEncoder().encode(customSinger))
+        precondition(reloadedSinger == customSinger)
+        let promotedVoice = Voice(id: customSinger.id, name: "Clip Singer", text: "Hello world.", file: "recording.wav")
+        let combinedBefore = combinedSingers(voices: [], custom: [customSinger])
+        precondition(combinedBefore.count == 1 && !combinedBefore[0].hasReading)
+        let combinedAfter = combinedSingers(voices: [promotedVoice], custom: [customSinger])
+        precondition(combinedAfter.count == 1 && combinedAfter[0].hasReading && combinedAfter[0].id == customSinger.id)
+        // Karaoke grading with synthetic tones; no microphone.
+        let sung = { (hz: Double, seconds: Double) -> [Float] in (0..<Int(48000 * seconds)).map { Float(0.3 * sin(2 * .pi * hz * Double($0) / 48000)) } }
+        precondition(gradeTake(sung(261.63, 2), rate: 48000, target: 60, tolerance: 60).passed)
+        precondition(gradeTake(sung(130.81, 2), rate: 48000, target: 60, tolerance: 60).passed)
+        precondition((gradeTake(sung(246.94, 2), rate: 48000, target: 60, tolerance: 60).cents ?? 0) < -80)
+        precondition(!gradeTake(sung(261.63, 0.3), rate: 48000, target: 60, tolerance: 60).passed)
+        precondition(gradeTake(sung(0, 2), rate: 48000, target: 60, tolerance: 60).silent)
+        let essentials = guidedSyllableItems(kind: .essentials, song: song, existingClips: [])
+        let russian = guidedSyllableItems(kind: .russian, song: song, existingClips: [])
+        precondition(essentials.count > 50 && Set(essentials.map(\.lyric)).count == essentials.count)
+        precondition(russian.count > 25 && Set(russian.map(\.lyric)).count == russian.count)
+        precondition(solfege[0].hold == "d — ohhh" && readingSamplePrompts.allSatisfy { $0.name == "My own words" || !$0.text.isEmpty })
+
+        // A file written by the phone recorder (tests/test_karaoke_web.cjs) splits into its takes.
+        if let phoneFile = ProcessInfo.processInfo.environment["NARRATOR_PHONE_ZIP"] {
+            let phone = try! readPhoneRecording(URL(fileURLWithPath: phoneFile))
+            precondition(phone.rate == 48000 && phone.takes.map(\.kind) == ["syllable", "reading"])
+            precondition(phone.takes[0].lyric == "do" && phone.takes[0].end - phone.takes[0].start == 48000)
+            precondition(phone.takes[1].text == "Привет, this is a reading." && phone.takes[1].end <= phone.samples.count)
+        }
+        precondition((try? parsePhoneWAV(Data("RIFF".utf8))) == nil)
+
+        precondition(readingSamplePrompts.count >= 2 && !readingSamplePrompts[0].text.isEmpty && !readingSamplePrompts[1].text.isEmpty)
+        precondition(newSingerSentinelID != customSinger.id)
+        print("Native chapter names, language switching, ending, singing models, trimAudio, recovery, SeedVCConfig, guided packs, grouping/drag helpers, singer profiles and project persistence passed.")
     }
 }

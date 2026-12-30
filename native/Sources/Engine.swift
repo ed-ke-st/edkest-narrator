@@ -33,6 +33,10 @@ final class Engine {
         }
     }
 
+    func supplyClip(token: String, path: String) throws {
+        try write(["op": "supplyClip", "token": token, "path": path])
+    }
+
     func cancel() { try? write(["op": "cancel"]) }
 
     private func write(_ message: [String: Any]) throws {
@@ -123,15 +127,74 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var detail = ""
     @Published var time = 0.0
     @Published var duration = 0.0
+    var onFinish: ((String) -> Void)?
     private var player: AVAudioPlayer?
     private var timer: Timer?
+    private var rangeEnd: Double?
+    private var rangeStart = 0.0
 
     func isPlaying(_ key: String) -> Bool { playing && self.key == key }
 
     /// Plays a file, or pauses it when it's the one already playing.
     func toggle(_ url: URL, key: String, title: String, detail: String = "", rate: Double = 1) {
-        if self.key == key, player?.url == url, player?.rate == Float(rate) { toggle() } else {
+        if self.key == key, player?.url == url, player?.rate == Float(rate), rangeEnd == nil { toggle() } else {
             load(url, key: key, title: title, detail: detail, rate: rate, play: true)
+        }
+    }
+
+    /// Plays only the [start, end] range in seconds, stopping cleanly at `end`.
+    func playRange(_ url: URL, key: String, title: String, detail: String = "", start: Double, end: Double) {
+        if self.key == key, player?.url == url, let existingEnd = rangeEnd,
+           abs(rangeStart - start) < 0.01, abs(existingEnd - end) < 0.01 {
+            if playing {
+                toggle()
+            } else {
+                guard let player else { return }
+                if player.currentTime >= end - 0.02 || player.currentTime < start { player.currentTime = start }
+                time = player.currentTime
+                startRangePlayback()
+            }
+            return
+        }
+        stop()
+        guard let player = try? AVAudioPlayer(contentsOf: url) else { return }
+        let clampedStart = max(0, min(start, max(0, player.duration - 0.02)))
+        let clampedEnd = max(clampedStart + 0.02, min(end, player.duration))
+        player.enableRate = true
+        player.rate = 1.0
+        player.delegate = self
+        player.currentTime = clampedStart
+        self.player = player
+        self.key = key
+        self.title = title
+        self.detail = detail
+        self.duration = player.duration
+        self.time = clampedStart
+        self.rangeStart = clampedStart
+        self.rangeEnd = clampedEnd
+        startRangePlayback()
+    }
+
+    private func startRangePlayback() {
+        guard let player else { return }
+        player.play()
+        playing = player.isPlaying
+        timer?.invalidate()
+        guard playing else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let player = self.player else { return }
+                if let end = self.rangeEnd, player.currentTime >= end {
+                    player.pause()
+                    player.currentTime = self.rangeStart
+                    self.playing = false
+                    self.time = self.rangeStart
+                    self.timer?.invalidate()
+                    self.timer = nil
+                } else {
+                    self.time = player.currentTime
+                }
+            }
         }
     }
 
@@ -146,6 +209,8 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         self.title = title
         self.detail = detail
         duration = player.duration
+        rangeStart = 0
+        rangeEnd = nil
         if play { toggle() }
     }
 
@@ -155,7 +220,11 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         playing = player.isPlaying
         timer?.invalidate()
         guard playing else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        if rangeEnd != nil {
+            startRangePlayback()
+            return
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { if let self, let player = self.player { self.time = player.currentTime } }
         }
     }
@@ -167,22 +236,70 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func stop() {
         timer?.invalidate()
+        timer = nil
         player?.stop()
         player = nil
         key = nil
         playing = false
         time = 0
         duration = 0
+        rangeStart = 0
+        rangeEnd = nil
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ finished: AVAudioPlayer, successfully flag: Bool) {
         let ended = ObjectIdentifier(finished)
         Task { @MainActor in
             guard let player = self.player, ObjectIdentifier(player) == ended else { return }
+            let finishedKey = self.key
             self.timer?.invalidate()
             self.playing = false
             self.time = 0
+            if flag, let finishedKey {
+                self.onFinish?(finishedKey)
+            }
         }
+    }
+}
+
+/// Write a soft 24 kHz mono reference pitch tone (fundamental + gentle 2nd harmonic) for guided singing.
+func writeReferenceToneWAV(midi: Int, duration: Double = 0.55) -> URL? {
+    let sampleRate = 24000.0
+    let clamped = max(40, min(81, midi))
+    let freq = 440.0 * pow(2.0, Double(clamped - 69) / 12.0)
+    let count = max(1, Int(sampleRate * max(0.15, min(2.0, duration))))
+    let fade = min(Int(sampleRate * 0.02), count / 4)
+    var pcm = Data(capacity: count * 2)
+    for i in 0..<count {
+        let t = Double(i) / sampleRate
+        var env = 1.0
+        if i < fade { env = Double(i) / Double(max(1, fade)) }
+        else if i >= count - fade { env = Double(count - 1 - i) / Double(max(1, fade)) }
+        let sample = env * 0.28 * (sin(2.0 * .pi * freq * t) + 0.22 * sin(4.0 * .pi * freq * t))
+        var s = Int16(max(-32767.0, min(32767.0, (sample * 32767.0).rounded()))).littleEndian
+        pcm.append(Data(bytes: &s, count: 2))
+    }
+    let dataBytes = UInt32(pcm.count)
+    var header = Data()
+    header.append(contentsOf: "RIFF".utf8)
+    var riffSize = (36 + dataBytes).littleEndian; header.append(Data(bytes: &riffSize, count: 4))
+    header.append(contentsOf: "WAVEfmt ".utf8)
+    var fmtSize: UInt32 = 16; fmtSize = fmtSize.littleEndian; header.append(Data(bytes: &fmtSize, count: 4))
+    var format: UInt16 = 1; format = format.littleEndian; header.append(Data(bytes: &format, count: 2))
+    var channels: UInt16 = 1; channels = channels.littleEndian; header.append(Data(bytes: &channels, count: 2))
+    var rate = UInt32(sampleRate).littleEndian; header.append(Data(bytes: &rate, count: 4))
+    var byteRate = UInt32(sampleRate * 2).littleEndian; header.append(Data(bytes: &byteRate, count: 4))
+    var blockAlign: UInt16 = 2; blockAlign = blockAlign.littleEndian; header.append(Data(bytes: &blockAlign, count: 2))
+    var bits: UInt16 = 16; bits = bits.littleEndian; header.append(Data(bytes: &bits, count: 2))
+    header.append(contentsOf: "data".utf8)
+    var dSize = dataBytes.littleEndian; header.append(Data(bytes: &dSize, count: 4))
+    header.append(pcm)
+    let url = FileManager.default.temporaryDirectory.appending(path: "narrator-tone-\(clamped).wav")
+    do {
+        try header.write(to: url, options: .atomic)
+        return url
+    } catch {
+        return nil
     }
 }
 
@@ -198,6 +315,51 @@ func waveform(_ url: URL, bars: Int = 72) -> (levels: [Double], seconds: Double)
         return Double(peak)
     }
     return (levels, Double(file.length) / file.processingFormat.sampleRate)
+}
+
+/// Copies [start, end] seconds of `source` into a 16-bit PCM WAV file at `destination`.
+func trimAudio(from source: URL, start: Double, end: Double, to destination: URL) throws {
+    let reader = try AVAudioFile(forReading: source)
+    let format = reader.processingFormat
+    let rate = format.sampleRate
+    let total = reader.length
+    guard total > 0, rate > 0 else {
+        throw NSError(domain: "Narrator", code: 2, userInfo: [NSLocalizedDescriptionKey: "That audio file is empty."])
+    }
+    let startFrame = max(0, min(AVAudioFramePosition((start * rate).rounded()), total - 1))
+    let endFrame = max(startFrame + 1, min(AVAudioFramePosition((end * rate).rounded()), total))
+    let frameCount = endFrame - startFrame
+    let settings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: rate,
+        AVNumberOfChannelsKey: format.channelCount,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsNonInterleaved: false,
+    ]
+    let tmp = destination.deletingLastPathComponent().appending(path: ".trim-\(UUID().uuidString).wav")
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    do {
+        let writer = try AVAudioFile(forWriting: tmp, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        reader.framePosition = startFrame
+        let chunkFrames: AVAudioFrameCount = 65536
+        var remaining = frameCount
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkFrames) else {
+            throw NSError(domain: "Narrator", code: 3, userInfo: [NSLocalizedDescriptionKey: "Couldn't allocate audio buffer."])
+        }
+        while remaining > 0 {
+            let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunkFrames), remaining))
+            try reader.read(into: buffer, frameCount: toRead)
+            if buffer.frameLength == 0 { break }
+            try writer.write(from: buffer)
+            remaining -= AVAudioFramePosition(buffer.frameLength)
+        }
+    }
+    if FileManager.default.fileExists(atPath: destination.path) {
+        try FileManager.default.removeItem(at: destination)
+    }
+    try FileManager.default.moveItem(at: tmp, to: destination)
 }
 
 @MainActor
