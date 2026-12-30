@@ -2,11 +2,33 @@
 
 Your words. Your voice. Your machine.
 
-EdKest Narrator is an open-source voice cloning and narration editor for Apple silicon Macs. Record a sample, add its transcript and generate a reading with Qwen3-TTS through MLX Audio. Both desktop apps also let you arrange a vocal melody over a backing track.
+An open-source desktop application for local AI voice cloning and narration. Record a short sample, paste your text and generate speech in your own voice.
 
-The apps process your voice and text locally. No subscription, generation credits, API key or coding assistant is required.
+No subscriptions. No generation credits. No uploading your voice to somebody else's server.
+
+Record a few sentences. Paste a chapter. If the last line of a joke lands badly, give just that passage another take.
+
+EdKest Narrator is a local voice cloning and narration editor for Apple silicon Macs. It uses Qwen3-TTS through MLX Audio. You provide a reference recording, the words you spoke and the script you want read aloud. Both desktop apps can also arrange a vocal melody over a backing track. No Claude, ChatGPT, API key or speech subscription is required.
 
 **Source alpha for macOS 14 or newer.** This repository contains two desktop apps and a command-line tool. Building from source needs developer tools. A standalone notarized download is still on the [release checklist](docs/release.md).
+
+![Narration in EdKest Narrator: chapters on the left, the script in the middle, voice and delivery settings on the right](docs/images/narration.png)
+
+![Singing in EdKest Narrator: syllable clips, backing track, lyrics and mix levels](docs/images/singing.png)
+
+<sub>Screenshots of the SwiftUI app with made-up demo content.</sub>
+
+## Where it stands
+
+This is early software, shared while it still has rough edges. Expect bugs.
+
+- **Narration** is the more established part. Listen through every reading before you use it.
+- **Singing is experimental.** Automated checks use synthetic tones, so they say nothing about how natural a voice sounds.
+- **Microphone features need more real-world testing**, especially humming a melody, karaoke recording and phone import, and Bluetooth headphones.
+- **Not built yet:** fitting hummed lyrics line by line, taking a melody from a song that already has vocals, and a stronger pitch tracker for noisy guides.
+- **No ready-made download.** You build the apps from source.
+
+See the [open issues](https://github.com/ed-ke-st/edkest-narrator-team/issues) and the [release checklist](docs/release.md). Bug reports are welcome. Please leave recordings and private scripts out of them.
 
 ## Choose an app
 
