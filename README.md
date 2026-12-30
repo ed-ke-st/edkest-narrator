@@ -28,7 +28,7 @@ This is early software, shared while it still has rough edges. Expect bugs.
 - **Not built yet:** fitting hummed lyrics line by line, taking a melody from a song that already has vocals, and a stronger pitch tracker for noisy guides.
 - **No ready-made download.** You build the apps from source.
 
-See the [open issues](https://github.com/ed-ke-st/edkest-narrator-team/issues) and the [release checklist](docs/release.md). Bug reports are welcome. Please leave recordings and private scripts out of them.
+See the [open issues](https://github.com/ed-ke-st/edkest-narrator/issues) and the [release checklist](docs/release.md). Bug reports are welcome. Please leave recordings and private scripts out of them.
 
 ## Choose an app
 
