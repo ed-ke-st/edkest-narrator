@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install numpy imageio-ffmpeg==0.8.2
+      - run: python -m pip install numpy imageio-ffmpeg==0.8.2 pyphen==0.17.2
       - run: bash tests/check.sh
   mac-build:
     if: github.event_name == 'workflow_dispatch'
