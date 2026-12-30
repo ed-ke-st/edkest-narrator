@@ -1635,9 +1635,17 @@ $('detectMelody').onclick=()=>$('guideFile').click()
 $('guideFile').onchange=async e=>{
   const file=e.target.files[0];e.target.value='';if(!file)return
   const s=song(), snapshot=JSON.stringify(s)
-  const audio=await decode(file)
-  if(audio.duration>180)throw Error('Use a guide of at most three minutes.')
-  const result=await api.singMelody({bytes:wav(audio),bpm:s.bpm,offset:s.offset??0})
+  const m4a=/\.m4a$/i.test(file.name)
+  let bytes
+  if(m4a){
+    if(file.size>32*1024*1024)throw Error('Use an M4A guide up to 32 MB.')
+    bytes=await file.arrayBuffer()
+  }else{
+    const audio=await decode(file)
+    if(audio.duration>180)throw Error('Use a guide of at most three minutes.')
+    bytes=wav(audio)
+  }
+  const result=await api.singMelody({bytes,m4a,bpm:s.bpm,offset:s.offset??0})
   if(song()!==s||JSON.stringify(s)!==snapshot)return problem('Song changed during analysis. Try again.')
   const cents=result.tuningCents
   const tuning=Math.abs(cents)>30 ? ` Guide tuning is about ${Math.abs(cents)} cents ${cents>0?'sharp':'flat'}.` : ''

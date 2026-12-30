@@ -203,7 +203,8 @@ def detect_melody(source, bpm, offset):
         raise ValueError("Set a valid tempo and beat zero first.")
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "guide.wav"
-        decode(source, path, 1)
+        # Bound decoded audio even for compressed guides with misleading metadata.
+        decode(source, path, 1, end=181)
         audio = n.read_wav(path)
     if len(audio) > 180*n.RATE:
         raise ValueError("Use a guide recording up to three minutes long.")

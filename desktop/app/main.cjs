@@ -215,8 +215,12 @@ function connect(){
     finally{fs.unlinkSync(temp)}
   })
   invoke('singMelody',async request=>{
-    const bytes=validWav(request.bytes,8640044,'Use a guide of at most three minutes.')
-    const temp=join(singingRoot,randomUUID()+'.wav')
+    const m4a=request.m4a===true
+    const bytes=m4a?Buffer.from(request.bytes):validWav(request.bytes,8640044,'Use a guide of at most three minutes.')
+    if(m4a&&(bytes.length>32*1024*1024||bytes.toString('ascii',4,8)!=='ftyp')){
+      throw Error('Choose a valid M4A guide up to 32 MB.')
+    }
+    const temp=join(singingRoot,randomUUID()+(m4a?'.m4a':'.wav'))
     fs.writeFileSync(temp,bytes,{flag:'wx',mode:0o600})
     try{return await runPythonJson(['--melody'],{source:temp,bpm:request.bpm,offset:request.offset})}
     finally{fs.unlinkSync(temp)}
