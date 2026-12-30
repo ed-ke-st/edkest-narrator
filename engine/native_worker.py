@@ -12,6 +12,7 @@ os.dup2(2, 1)
 os.umask(0o077)
 import numpy as np
 import narrator as n
+import melody
 import singing
 
 n.LANG.update(de="German", fr="French", es="Spanish", it="Italian", pt="Portuguese")
@@ -342,7 +343,9 @@ OPS = dict(plan=op_plan, generate=op_generate, export=op_export,
            clip_regions=lambda req: singing.suggest_clip_regions_file(req["source"]),
            align_regions=lambda req: singing.align_clip_regions_file(req["source"], req["text"]),
            clean_clip=lambda req: singing.clean_clip_file(req["source"], req["output"]),
-           melody=lambda req: singing.detect_melody(req["source"], req["bpm"], req.get("offset", 0)),
+           melody=lambda req: singing.detect_melody(req["source"], req["bpm"], req.get("offset", 0), req.get("beatGrid")),
+           compose=melody.compose_melody,
+           melody_preview=melody.render_melody_preview,
            analyze=lambda req: singing.analyze_file(req["source"], req["kind"]),
            lyrics=lambda req: singing.fit_lyrics(req["text"], req["phrases"], req.get("midi", 60)))
 

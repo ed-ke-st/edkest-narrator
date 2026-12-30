@@ -163,6 +163,7 @@ struct WaveformTrimmer: View {
                         if let bpm = advice["bpm"] as? Double, let offset = advice["offset"] as? Double {
                             store.currentSong.bpm = bpm
                             store.currentSong.offset = offset
+                            store.currentSong.beatGrid = SongProject.validGrid(advice["beatGrid"])
                         }
                     }.buttonStyle(Quiet())
                     if let midi = advice["midi"] as? Int, minLength < 1 {
@@ -280,6 +281,13 @@ struct SingingSidebar: View {
     @State private var collapsedGroups: Set<String> = []
     @State private var dropTargetGroup: String?
     @State private var dropTargetClip: UUID?
+    @State private var selecting = false
+    @State private var selection: Set<UUID> = []
+    @State private var selectionAnchor: UUID?
+    @State private var confirmingClipDelete = false
+
+    /// The selection in list order, ignoring clips that have since been removed.
+    private var selectedClips: [SingingClip] { orderedClips.filter { selection.contains($0.id) } }
 
     private var orderedClips: [SingingClip] { store.orderedClipsForPlayback() }
 
@@ -336,6 +344,14 @@ struct SingingSidebar: View {
                     Heading("Syllable clips")
                     Spacer()
                     Text("\(store.singingClips.count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(Color.soft)
+                    Button(selecting ? "Done" : "Select") {
+                        store.activeSingingArea = .clips
+                        if selecting { endSelection() } else { selecting = true }
+                    }
+                    .buttonStyle(Quiet()).keyboardShortcut(selecting ? .cancelAction : nil)
+                    .disabled(!selecting && list.isEmpty)
+                    .help("Select several clips to assign or delete. You can also Command-click or Shift-click clips.")
+                    .accessibilityLabel(selecting ? "Done selecting clips" : "Select clips")
                 }
                 .padding(.horizontal, 4)
 
@@ -403,6 +419,8 @@ struct SingingSidebar: View {
                     }
                 }
 
+                if selecting { selectionBar }
+
                 VStack(spacing: 6) {
                     HStack(spacing: 6) {
                         Button { store.activeSingingArea = .clips; store.singingSheet = .recordClip } label: {
@@ -430,6 +448,88 @@ struct SingingSidebar: View {
                             presenting: deletingSong) { item in
             Button("Move to Trash", role: .destructive) { store.deleteSong(item) }
         } message: { _ in Text("Exported files stay where they are.") }
+        .confirmationDialog("Move \(selectedClips.count) clip\(selectedClips.count == 1 ? "" : "s") to the Trash?",
+                            isPresented: $confirmingClipDelete) {
+            Button("Move to Trash", role: .destructive) { deleteSelection() }
+        } message: { Text("Lyrics and notes stay in your songs.") }
+    }
+
+    private var selectionBar: some View {
+        let count = selectedClips.count
+        return HStack(spacing: 6) {
+            Text("\(count) selected").font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Color.ink)
+            Spacer(minLength: 0)
+            Menu("Assign") {
+                ForEach(store.allSingers) { singer in
+                    Button(singer.name) { assignSelection(to: singer.id) }
+                }
+                Divider()
+                Button("Unassigned") { assignSelection(to: nil) }
+            }
+            .menuStyle(.button).buttonStyle(Quiet()).fixedSize().disabled(count == 0)
+            .accessibilityLabel("Assign selected clips to a singer")
+            Button { confirmingClipDelete = true } label: { Image(systemName: "trash").font(.system(size: 12)) }
+                .buttonStyle(Quiet()).disabled(count == 0)
+                .help("Delete selected clips").accessibilityLabel("Delete selected clips")
+        }
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .background(Color.sand.opacity(0.8), in: .rect(cornerRadius: 7))
+    }
+
+    private func endSelection() {
+        selecting = false
+        selection = []
+        selectionAnchor = nil
+    }
+
+    private func toggleSelection(_ id: UUID) {
+        if selection.remove(id) == nil { selection.insert(id) }
+        selectionAnchor = id
+    }
+
+    /// Plain click picks one clip; Command toggles; Shift takes the visible range from the last click.
+    private func clickClip(_ id: UUID) {
+        store.activeSingingArea = .clips
+        let modifiers = NSEvent.modifierFlags
+        let previous = selectionAnchor ?? store.selectedClipID
+        if modifiers.contains(.shift) {
+            let visible = orderedClips.filter { clip in
+                let singer = store.allSingers.first { $0.id == clip.singerID }
+                return !collapsedGroups.contains(singer?.id.uuidString ?? "unassigned")
+            }.map(\.id)
+            guard let to = visible.firstIndex(of: id) else { return }
+            let from = previous.flatMap { visible.firstIndex(of: $0) } ?? to
+            selecting = true
+            selection.formUnion(visible[min(from, to)...max(from, to)])
+            selectionAnchor = visible[from]
+        } else if modifiers.contains(.command) {
+            // As in Finder, the clip already highlighted joins the first Command-click.
+            if !selecting, let previous, previous != id { selection = [previous] }
+            selecting = true
+            toggleSelection(id)
+        } else if selecting {
+            toggleSelection(id)
+        } else {
+            store.selectedClipID = id
+            selectionAnchor = id
+        }
+    }
+
+    private func assignSelection(to singerID: UUID?) {
+        for clip in selectedClips where clip.singerID != singerID {
+            store.assignClip(clip.id, toSinger: singerID)
+        }
+        endSelection()
+    }
+
+    private func deleteSelection() {
+        for clip in selectedClips {
+            if player.key == "clip-\(clip.id)" { player.stop() }
+            store.deleteSingingClip(clip)
+        }
+        // Anything that couldn't be trashed stays selected.
+        selection = Set(selectedClips.map(\.id))
+        if selection.isEmpty { endSelection() }
     }
 
     private func groupSection(key: String, title: String, singerID: UUID?, items: [SingingClip]) -> some View {
@@ -476,6 +576,15 @@ struct SingingSidebar: View {
                 }
                 .help("Optional. These can be generated from a narration sample: " + missing.joined(separator: ", "))
             }
+            if selecting && !items.isEmpty {
+                let ids = Set(items.map(\.id))
+                let all = ids.isSubset(of: selection)
+                Button(all ? "Deselect group" : "Select group") {
+                    if all { selection.subtract(ids) } else { selection.formUnion(ids) }
+                }
+                .buttonStyle(Quiet())
+                .accessibilityLabel("\(all ? "Deselect" : "Select") all clips in \(title)")
+            }
             if !collapsed {
                 if items.isEmpty {
                     Text("Drag clips here to assign")
@@ -492,12 +601,21 @@ struct SingingSidebar: View {
 
     private func clipRow(_ clip: SingingClip, groupSingerID: UUID?) -> some View {
         let key = "clip-\(clip.id)"
-        let selected = store.selectedClipID == clip.id || player.key == key
+        let selected = selecting ? selection.contains(clip.id) : (store.selectedClipID == clip.id || player.key == key)
         let isDrop = dropTargetClip == clip.id
         return HStack(spacing: 6) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 9)).foregroundStyle(Color.soft.opacity(0.8))
-                .help("Drag to reorder or assign to a singer")
+            if selecting {
+                Button { toggleSelection(clip.id) } label: {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 13)).foregroundStyle(selected ? Color.accent : Color.soft)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(selected ? "Deselect" : "Select") \(clip.name)")
+            } else {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 9)).foregroundStyle(Color.soft.opacity(0.8))
+                    .help("Drag to reorder or assign to a singer")
+            }
             Button {
                 store.activeSingingArea = .clips
                 store.playClip(clip, sequential: false)
@@ -507,6 +625,12 @@ struct SingingSidebar: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(clip.lyric).font(.system(size: 13, weight: selected ? .semibold : .medium)).lineLimit(1)
                 Text(clip.name).font(.system(size: 10.5)).foregroundStyle(Color.soft).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityAction(named: selecting && selected ? "Deselect" : "Select") {
+                selecting = true
+                toggleSelection(clip.id)
             }
             Spacer(minLength: 0)
             Menu {
@@ -536,10 +660,7 @@ struct SingingSidebar: View {
                 .strokeBorder(isDrop ? Color.accent : (selected ? Color.accent.opacity(0.55) : Color.rule), lineWidth: isDrop ? 2 : 1)
         }
         .contentShape(.rect)
-        .onTapGesture {
-            store.activeSingingArea = .clips
-            store.selectedClipID = clip.id
-        }
+        .onTapGesture { clickClip(clip.id) }
         .draggable("clip:\(clip.id.uuidString)")
         .dropDestination(for: String.self) { strings, _ in
             guard let payload = strings.first, payload.hasPrefix("clip:"),
@@ -597,23 +718,39 @@ private struct InstrumentalEditor: View {
     }
 }
 
+private let allHarmonyKeys: [String] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"].flatMap { ["\($0) major", "\($0) minor"] }
+
 struct SingingEditorView: View {
     @EnvironmentObject var store: Store
     @State private var backingWave: (levels: [Double], seconds: Double)?
-    @State private var lyricsTargetPhrase: Int? = nil
+    /// By ID, so removing or reordering phrases, or changing song, can't retarget another line.
+    @State private var lyricsTargetID: UUID?
     @State private var expandedPhrases: Set<UUID> = []
     @AppStorage("singingTimingTools") private var showTimingTools = false
+    @State private var showHum = false
     @State private var dropTargetPhrase: UUID?
     @State private var dropTargetNote: UUID?
+    @State private var chordsDraft = ""
 
     private var songBinding: Binding<SongProject> {
         Binding(get: { store.currentSong }, set: { store.currentSong = $0 })
+    }
+
+    private var tempoBinding: Binding<Double> {
+        Binding(get: { store.currentSong.bpm }, set: { bpm in
+            var song = store.currentSong
+            song.bpm = bpm
+            song.beatGrid = nil
+            store.previousTempo.removeValue(forKey: song.id)
+            store.currentSong = song
+        })
     }
 
     var body: some View {
         let song = store.currentSong
         let backingURL = store.backingURL(of: song)
         let validation = song.scoreWarning
+        let lyricsTarget = song.phrases.firstIndex { $0.id == lyricsTargetID }
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 // Header
@@ -665,13 +802,21 @@ struct SingingEditorView: View {
                             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.sand.opacity(0.6), in: .rect(cornerRadius: 10))
                     }
+                    HStack {
+                        Button("Update tempo…") { store.changeTempo() }.disabled(backingURL == nil)
+                        Button("Half time") { store.changeTempo(factor: 0.5) }.disabled(song.bpm < 60)
+                        Button("Double time") { store.changeTempo(factor: 2) }.disabled(song.bpm > 150)
+                        if store.previousTempo[song.id] != nil {
+                            Button("Undo tempo") { store.undoTempo() }
+                        }
+                    }
                     HStack(spacing: 24) {
                         HStack(spacing: 8) {
                             Text("BPM").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.soft)
-                            TextField("90", value: songBinding.bpm, format: .number)
+                            TextField("90", value: tempoBinding, format: .number)
                                 .textFieldStyle(.plain).font(.system(size: 13)).monospacedDigit()
                                 .frame(width: 64).padding(.horizontal, 8).padding(.vertical, 6).modifier(Boxed())
-                            Stepper("BPM", value: songBinding.bpm, in: 30...300, step: 1).labelsHidden()
+                            Stepper("BPM", value: tempoBinding, in: 30...300, step: 1).labelsHidden()
                         }
                         HStack(spacing: 8) {
                             Text("Beat 0 offset (s)").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.soft)
@@ -694,27 +839,76 @@ struct SingingEditorView: View {
                         .font(.system(size: 15)).scrollContentBackground(.hidden).frame(minHeight: 75)
                         .padding(8).modifier(Boxed()).accessibilityLabel("Song lyrics")
                     HStack {
-                        Text(lyricsTargetPhrase.map { "Applies to Phrase \($0 + 1) only." } ?? "One line per phrase. Use hyphens to choose your own splits.")
+                        Text(lyricsTarget.map { "Applies to Phrase \($0 + 1) only." } ?? "One line per phrase. Use hyphens to choose your own splits.")
                             .font(.system(size: 12)).foregroundStyle(Color.soft)
                         Spacer()
                         if song.phrases.count > 1 {
-                            Picker("Target", selection: $lyricsTargetPhrase) {
-                                Text("All phrases").tag(Optional<Int>.none)
-                                ForEach(song.phrases.indices, id: \.self) { i in
-                                    Text("Phrase \(i + 1)").tag(Optional<Int>.some(i))
+                            Picker("Target", selection: Binding(get: { lyricsTarget.map { song.phrases[$0].id } },
+                                                                set: { lyricsTargetID = $0 })) {
+                                Text("All phrases").tag(Optional<UUID>.none)
+                                ForEach(Array(song.phrases.enumerated()), id: \.element.id) { i, phrase in
+                                    Text("Phrase \(i + 1)").tag(Optional<UUID>.some(phrase.id))
                                 }
                             }
                             .labelsHidden()
                             .frame(width: 130)
                         }
                         Button("Fit lyrics to notes") {
-                            let target = (lyricsTargetPhrase != nil && song.phrases.indices.contains(lyricsTargetPhrase!)) ? lyricsTargetPhrase : nil
-                            store.fitLyrics(targetPhraseIndex: target)
+                            store.fitLyrics(targetPhraseIndex: lyricsTarget)
                         }
                         .buttonStyle(Outlined(height: 30))
                         .disabled(song.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
+                        Button("Create melody") {
+                            store.composeMelody(tryAnother: false, keyOverride: "", chordsOverride: "")
+                        }
+                        .buttonStyle(Outlined(height: 30))
+                        .disabled(backingURL == nil || store.singingBusy || song.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
+                        if song.keyName != nil {
+                            Button("Try another") {
+                                store.composeMelody(tryAnother: true)
+                            }
+                            .buttonStyle(Outlined(height: 30))
+                            .disabled(backingURL == nil || store.singingBusy || song.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
+                        }
+                        if song.keyName != nil || song.hasWords {
+                            Button {
+                                store.previewMelodyTone()
+                            } label: { Label("Preview tune", systemImage: "play.fill") }
+                            .buttonStyle(Outlined(height: 30))
+                            .disabled(backingURL == nil || store.singingBusy || song.phrases.allSatisfy { $0.notes.isEmpty })
+                        }
+                    }
+                    if let keyName = song.keyName {
+                        HStack(spacing: 12) {
+                            HStack(spacing: 6) {
+                                Text("Key").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.soft)
+                                Picker("Key", selection: Binding(
+                                    get: { allHarmonyKeys.contains(keyName) ? keyName : "C major" },
+                                    set: { nextKey in store.composeMelody(tryAnother: false, keyOverride: nextKey, chordsOverride: "") }
+                                )) {
+                                    ForEach(allHarmonyKeys, id: \.self) { k in Text(k).tag(k) }
+                                }
+                                .labelsHidden().frame(width: 118)
+                                .disabled(store.singingBusy)
+                            }
+                            HStack(spacing: 6) {
+                                Text("Chords").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.soft)
+                                TextField("C Am F G", text: $chordsDraft)
+                                    .textFieldStyle(.plain).font(.system(size: 12.5))
+                                    .padding(.horizontal, 8).padding(.vertical, 5).modifier(Boxed())
+                                Button("Apply") {
+                                    store.composeMelody(tryAnother: false, keyOverride: keyName, chordsOverride: chordsDraft)
+                                }
+                                .buttonStyle(Outlined(height: 28))
+                                .disabled(backingURL == nil || store.singingBusy)
+                            }
+                        }
+                        .padding(.top, 4)
                     }
                 }
+                .onChange(of: song.id) { _, _ in chordsDraft = song.chordsText ?? "" }
+                .onChange(of: song.chordsText) { _, new in chordsDraft = new ?? "" }
+                .onAppear { chordsDraft = song.chordsText ?? "" }
                 // Phrases & notes
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -739,6 +933,10 @@ struct SingingEditorView: View {
                                 Button("Fix overlaps") { store.fitTiming(phraseIndex: nil) }
                                     .disabled(backingURL == nil || store.singingBusy)
                                     .help("Move overlapping notes forward across the whole song.")
+                                Button("Hum the melody…") { showHum = true }
+                                    .disabled(backingURL == nil || store.singingBusy)
+                                    .help("Sing along with the backing track and turn it into notes.")
+                                    .sheet(isPresented: $showHum) { HumSheet() }
                                 Button("Melody from a sung guide…") { store.detectMelody() }
                                     .disabled(store.singingBusy)
                                     .help("Take note pitches and timing from a recording of the tune.")
@@ -888,7 +1086,11 @@ struct SingingEditorView: View {
             set: { updated in
                 var s = store.currentSong
                 guard s.phrases.indices.contains(pIndex), s.phrases[pIndex].notes.indices.contains(nIndex) else { return }
-                s.phrases[pIndex].notes[nIndex] = updated
+                var marked = updated
+                if marked.beat != note.beat || marked.beats != note.beats || marked.midi != note.midi {
+                    marked.userEdited = true
+                }
+                s.phrases[pIndex].notes[nIndex] = marked
                 store.currentSong = s
             }
         )
@@ -981,7 +1183,7 @@ struct SingingEditorView: View {
         s.phrases.append(SongPhrase(notes: [SongNote(beat: lastEnd + 0.5, beats: 1, midi: s.suggestedPitch ?? 60, lyric: "")]))
         s.lastNoteSources = nil
         store.currentSong = s
-        lyricsTargetPhrase = s.phrases.count - 1
+        lyricsTargetID = s.phrases.last?.id
         if let added = s.phrases.last?.id { expandedPhrases.insert(added) }
     }
 
@@ -1014,9 +1216,6 @@ struct SingingEditorView: View {
         s.phrases.remove(at: idx)
         s.lastNoteSources = nil
         store.currentSong = s
-        if let target = lyricsTargetPhrase, target >= s.phrases.count {
-            lyricsTargetPhrase = s.phrases.count > 1 ? s.phrases.count - 1 : nil
-        }
     }
 
     private func setPhraseVoice(_ idx: Int, _ clipID: UUID?) {
@@ -1778,9 +1977,8 @@ private struct MelodyRoll: View {
         let origin = max(0, song.offset) * scale
         let seconds = max(0, (song.backingEnd ?? song.backingDuration) - song.backingStart)
         let last = notes.map { $0.beat + $0.beats }.max() ?? 0
-        let maxTime = max(seconds, last * 60 / tempo + 0.5)
-        let width = min(100000, max(512, seconds * scale, origin + last * beatWidth + beatWidth))
-        let step = max(1.0, beatWidth / 4)
+        let maxTime = max(seconds, max(0, song.offset) + song.seconds(at: last) + 0.5)
+        let width = min(100000, max(512, seconds * scale, origin + song.seconds(at: last + 1) * scale))
         let canPlay = (song.lastMixPath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
             || store.backingURL(of: song) != nil
 
@@ -1836,9 +2034,9 @@ private struct MelodyRoll: View {
                                              with: .color(Color.orange.opacity(0.24)))
                             }
                         }
-                        let beatCount = Int(width / beatWidth) + 1
+                        let beatCount = Int(max(0, song.beat(at: (width-origin)/scale))) + 1
                         for beat in 0...beatCount {
-                            let x = origin + Double(beat) * beatWidth
+                            let x = origin + song.seconds(at: Double(beat)) * scale
                             context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
                                          with: .color(Color.ink.opacity(beat % 4 == 0 ? 0.3 : 0.1)))
                         }
@@ -1866,16 +2064,16 @@ private struct MelodyRoll: View {
                     }
 
                     ForEach(notes) { note in
-                        let x = origin + note.beat * beatWidth
-                        let noteStartSec = max(0, song.offset) + note.beat * 60 / tempo
-                        let noteEndSec = noteStartSec + note.beats * 60 / tempo
+                        let x = origin + song.seconds(at: note.beat) * scale
+                        let noteStartSec = max(0, song.offset) + song.seconds(at: note.beat)
+                        let noteEndSec = max(0, song.offset) + song.seconds(at: note.beat + note.beats)
                         let isNotePlaying = isRollPlaying && rollCursor >= noteStartSec && rollCursor < noteEndSec
                         let shift = (moving == note.id || (moving != nil && selectedNotes.contains(moving!) && selectedNotes.contains(note.id))) ? delta : .zero
                         let singer = song.phrases.first(where: { $0.notes.contains(where: { $0.id == note.id }) })?.voiceClipID ?? song.defaultClipID
                         let palette: [Color] = [.accent, .blue, .purple, .green, .orange, .pink]
                         let singers = Array(Set(song.phrases.compactMap { $0.voiceClipID ?? song.defaultClipID })).sorted { $0.uuidString < $1.uuidString }
                         let color = palette[(singer.flatMap { singers.firstIndex(of: $0) } ?? 0) % palette.count]
-                        let pillWidth = max(16, note.beats * beatWidth - 2 + (resizing == note.id ? resizeDelta : 0))
+                        let pillWidth = max(16, (noteEndSec - noteStartSec) * scale - 2 + (resizing == note.id ? resizeDelta : 0))
                         ZStack(alignment: .trailing) {
                             HStack(spacing: 0) {
                                 Text(midiName(note.midi)).font(.system(size: 10, weight: .medium))
@@ -1900,12 +2098,14 @@ private struct MelodyRoll: View {
                                     var updated = song
                                     let ids = selectedNotes.contains(note.id) ? selectedNotes : [note.id]
                                     let selected = updated.phrases.flatMap(\.notes).filter { ids.contains($0.id) }
-                                    let beatDelta = max(-(selected.map(\.beat).min() ?? 0), (value.translation.width / step).rounded() / 4)
+                                    let target = song.beat(at: song.seconds(at: note.beat) + value.translation.width / scale)
+                                    let beatDelta = max(-(selected.map(\.beat).min() ?? 0), ((target - note.beat) * 4).rounded() / 4)
                                     let pitchDelta = min(81 - (selected.map(\.midi).max() ?? 81), max(40 - (selected.map(\.midi).min() ?? 40), -Int((value.translation.height / 16).rounded())))
                                     for p in updated.phrases.indices {
                                         for i in updated.phrases[p].notes.indices where ids.contains(updated.phrases[p].notes[i].id) {
                                             updated.phrases[p].notes[i].beat += beatDelta
                                             updated.phrases[p].notes[i].midi += pitchDelta
+                                            if beatDelta != 0 || pitchDelta != 0 { updated.phrases[p].notes[i].userEdited = true }
                                         }
                                     }
                                     updated.lastNoteSources = nil
@@ -1937,11 +2137,13 @@ private struct MelodyRoll: View {
                                 .onEnded { value in
                                     resizing = nil
                                     resizeDelta = 0
-                                    let nextBeats = snappedNoteBeats(note.beats, deltaPixels: value.translation.width, beatWidth: beatWidth)
+                                    let end = song.seconds(at: note.beat + note.beats) + value.translation.width / scale
+                                    let nextBeats = max(0.25, ((song.beat(at: end) - note.beat) * 4).rounded() / 4)
                                     var updated = song
                                     for p in updated.phrases.indices {
                                         guard let i = updated.phrases[p].notes.firstIndex(where: { $0.id == note.id }) else { continue }
                                         updated.phrases[p].notes[i].beats = nextBeats
+                                        updated.phrases[p].notes[i].userEdited = true
                                         song = updated
                                         break
                                     }
@@ -2113,6 +2315,8 @@ struct GuidedSyllableSheet: View {
     @State private var packKind: GuidedPackKind = .solfege
     @State private var packName = "My Voice"
     @State private var selectedSingerID: UUID? = nil
+    /// A singer this sheet just made for the current pack; selecting it must not restart the pack.
+    @State private var createdSingerID: UUID?
     @State private var items: [GuidedSyllableItem] = []
     @State private var index = 0
     @State private var completed: Set<Int> = []
@@ -2490,7 +2694,7 @@ struct GuidedSyllableSheet: View {
             if let request = store.guidedRequest {
                 store.guidedRequest = nil
                 packKind = request.pack
-                if let singer = request.singer { selectedSingerID = singer }
+                selectedSingerID = request.singer // nil is the Unassigned group
             }
             resetPack()
         }
@@ -2512,6 +2716,7 @@ struct GuidedSyllableSheet: View {
         .onChange(of: packKind) { _, _ in resetPack() }
         .onChange(of: selectedSingerID) { old, new in
             guard old != new, !isLongMode, packKind == .songMissing || packKind == .profile else { return }
+            if new != nil && new == createdSingerID { createdSingerID = nil; return }
             if recorder.recording || cleaning || cleanedURL != nil {
                 selectedSingerID = old
                 errorMessage = "Finish or save the current recording before changing singer."
@@ -2569,6 +2774,7 @@ struct GuidedSyllableSheet: View {
             guard !name.isEmpty else { errorMessage = "Enter a name for the new singer."; return }
             guard let created = store.addSingingSinger(name: name) else { return }
             singer = created.id
+            createdSingerID = created.id
             selectedSingerID = created.id
             newSingerName = ""
         }
@@ -2603,7 +2809,13 @@ struct GuidedSyllableSheet: View {
     private func resetPack() {
         karaoke.stop(player: player)
         clearPreview()
-        items = guidedSyllableItems(kind: packKind, song: store.currentSong, existingClips: store.singingClips.filter { $0.singerID == selectedSingerID })
+        var song = store.currentSong
+        if packKind == .songMissing {
+            // Match the sidebar count: only this singer's lines. A singer with no lines yet gets the whole song.
+            let own = song.phrases.filter { ($0.voiceClipID ?? song.defaultClipID) == selectedSingerID }
+            if !own.isEmpty { song.phrases = own }
+        }
+        items = guidedSyllableItems(kind: packKind, song: song, existingClips: store.singingClips.filter { $0.singerID == selectedSingerID })
         if packKind == .profile && store.voice(selectedSingerID)?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
             items = []
         }
@@ -2697,6 +2909,7 @@ struct GuidedSyllableSheet: View {
                 return
             }
             guard let created = store.addSingingSinger(name: cleanNew) else { return }
+            createdSingerID = created.id
             selectedSingerID = created.id
             newSingerName = ""
             targetSinger = created.id

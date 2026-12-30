@@ -81,7 +81,7 @@
   <button type="button" class="rail-btn" data-click="clipNext" title="Next clip" aria-label="Next clip"><i data-icon="next"></i></button>
   <div class="rail-sep"></div>
   <button type="button" class="rail-btn" data-click="recordClip" title="Record syllable or singer" aria-label="Record syllable or singer"><i data-icon="mic"></i></button>
-  <button type="button" class="rail-btn" data-click="guidedClips" title="Guided pack (do–re–mi)" aria-label="Guided pack"><i data-icon="note"></i></button>
+  <button type="button" class="rail-btn" data-click="guidedClips" title="Record a voice" aria-label="Record a voice"><i data-icon="note"></i></button>
   <button type="button" class="rail-btn" data-click="importClip" title="Import clip" aria-label="Import clip"><i data-icon="up"></i></button>
 </div>
 <div class="pane-body">
@@ -90,6 +90,17 @@
 <button type="button" class="small align-start" id="deleteSong">Delete song</button>
 <div id="area-clips" class="focus-area clips-area" data-area="clips">
   <div class="sidehead"><label>Syllable clips</label><span id="clipCount" class="badge">0</span></div>
+  <div class="row">
+    <button type="button" class="small" id="selectClips" aria-pressed="false">Select</button>
+    <span id="selectionCount" role="status"></span>
+  </div>
+  <div id="clipSelectionActions" hidden>
+    <select id="assignSelectionTo" aria-label="Assign selected clips to singer"></select>
+    <div class="pair">
+      <button type="button" class="small" id="assignSelection">Assign</button>
+      <button type="button" class="small" id="deleteSelection">Delete</button>
+    </div>
+  </div>
   <div class="clip-transport" role="group" aria-label="Syllable clip playback">
     <button type="button" class="small" id="clipPrev" title="Previous clip" aria-label="Previous clip"><i data-icon="prev"></i></button>
     <button type="button" class="small" id="clipPlayPause" title="Play clips sequentially (Space)" aria-label="Play clips sequentially"><i data-icon="play"></i></button>
@@ -98,41 +109,65 @@
   </div>
   <div id="clipList" class="clip-list"></div>
   <div class="pair"><button type="button" class="light" id="recordClip"><span class="dot"></span>Record</button><button type="button" class="light" id="importClip"><i data-icon="up"></i>Import</button></div>
-  <button type="button" class="light compact-btn" id="guidedClips" style="width:100%;margin-top:6px"><i data-icon="wave"></i>Guided pack (do–re–mi)</button>
+  <button type="button" class="light compact-btn" id="guidedClips" style="width:100%;margin-top:6px"><i data-icon="mic"></i>Record a voice</button>
   <input hidden type="file" id="clipFile" accept="audio/*,.wav,.m4a,.mp3">
 </div>
 </div>
 </aside>
 <section class="editor singing-editor">
-<div class="row"><label for="songTitle">Song title</label><div class="pair compact"><button type="button" class="small" id="importScoreJson">Import JSON</button><button type="button" class="small" id="exportScoreJson">Export JSON</button></div></div>
+<div class="row"><label for="songTitle">Song title</label><details id="songFileMenu" class="action-menu"><summary title="Song file" aria-label="Song file options">⋯</summary><div class="action-menu-list"><button type="button" id="importScoreJson">Import song file (JSON)…</button><button type="button" id="exportScoreJson">Export song file (JSON)…</button></div></details></div>
 <input id="songTitle" placeholder="Untitled song" maxlength="100">
 <div class="rule"></div>
+<div id="songSteps" class="card song-steps" aria-label="Song steps"></div>
 <div id="area-backing" class="card focus-area" data-area="backing">
   <div class="row"><label>Backing track</label><span id="backingName" class="muted">None imported</span><button type="button" class="light compact-btn" id="importBacking">Import backing…</button></div>
   <input hidden type="file" id="backingFile" accept="audio/*,.wav,.m4a,.mp3,.flac,.aiff,.ogg">
   <div id="backingTrimmerHost" hidden></div>
   <p id="backingEmpty" class="muted-note">Import an original or authorized instrumental track. You can trim its start and end right here.</p>
+  <div class="row">
+    <button type="button" class="light compact-btn" id="updateTempo">Update tempo…</button>
+    <button type="button" class="light compact-btn" id="halfTempo">Half time</button>
+    <button type="button" class="light compact-btn" id="doubleTempo">Double time</button>
+    <button type="button" class="light compact-btn" id="undoTempo" hidden>Undo tempo</button>
+  </div>
   <div class="grid-fields">
     <label class="inline-field">BPM <input id="songBpm" type="number" min="30" max="300" step="1" value="90"></label>
     <label class="inline-field">Beat 0 offset (s) <input id="songOffset" type="number" min="0" step="0.05" value="0"></label>
   </div>
 </div>
 <div class="card" style="margin-top:18px">
-  <div class="row"><label for="lyrics">Lyrics</label><div class="pair compact"><select id="lyricsTarget" aria-label="Lyrics target phrase" class="compact-select" hidden></select><button type="button" class="light compact-btn" id="fitLyrics">Fit lyrics to notes</button></div></div>
+  <div class="row"><label for="lyrics">Lyrics</label><div class="pair compact"><select id="lyricsTarget" aria-label="Lyrics target phrase" class="compact-select" hidden></select><button type="button" class="light compact-btn" id="fitLyrics">Fit lyrics to notes</button><button type="button" class="light compact-btn" id="createMelody">Create melody</button><button type="button" class="light compact-btn" id="tryAnotherMelody" hidden>Try another</button><button type="button" class="light compact-btn" id="previewMelody" hidden><i data-icon="play"></i>Preview tune</button></div></div>
   <textarea id="lyrics" rows="3" placeholder="One line per phrase. Suggested syllables are editable. Use hyphens to choose your own splits."></textarea>
   <span id="lyricsTargetHint" class="muted" style="max-width:none" hidden></span>
+  <div id="harmonyRow" class="grid-fields harmony-row" hidden>
+    <div><label for="songKey">Key</label><select id="songKey"></select></div>
+    <div><label for="songChords">Chords</label><div class="pair compact"><input id="songChords" placeholder="C Am F G"><button type="button" class="light compact-btn" id="applyChords">Apply</button></div></div>
+  </div>
 </div>
 <div id="area-melody" class="card focus-area" data-area="melody" style="margin-top:18px">
-  <div class="row"><label>Phrases &amp; melody</label><span id="mixOutdated" class="outdated-badge" hidden>Mix outdated — Render mix to update</span><button type="button" class="light compact-btn" id="detectMelody">Import guide melody…</button><input hidden type="file" id="guideFile" accept="audio/*"><button type="button" class="light compact-btn" id="fitTiming">Repair timing</button><button type="button" class="light compact-btn" id="matchBacking">Match backing</button><button type="button" class="light compact-btn" id="addPhrase"><i data-icon="plus"></i>Add phrase</button></div>
-  <div id="instrumentalPanel" hidden>
-    <div class="row"><label>Instrumentals</label>
-      <button id="suggestAreas" class="light compact-btn" title="Clear existing regions to suggest again">Suggest</button>
-      <button id="addArea" class="light compact-btn">Add at playhead</button>
-      <button id="clearAreas" class="light compact-btn">Clear</button>
+  <div class="row"><label>Phrases &amp; melody</label><span id="mixOutdated" class="outdated-badge" hidden>Mix outdated — Render mix to update</span><button type="button" class="light compact-btn" id="addPhrase"><i data-icon="plus"></i>Add phrase</button></div>
+  <details id="timingTools" class="disclosure-box">
+    <summary>Timing tools</summary>
+    <div class="disclosure-body">
+      <div class="timing-actions">
+        <button type="button" class="light compact-btn" id="matchBacking" title="Fit lines from the first note to the end of the backing. You see a preview first.">Spread over backing</button>
+        <button type="button" class="light compact-btn" id="fitTiming" title="Move overlapping notes forward across the whole song.">Fix overlaps</button>
+        <button type="button" class="light compact-btn" id="detectMelody" title="Take note pitches and timing from a recording of the tune.">Melody from a sung guide…</button>
+        <input hidden type="file" id="guideFile" accept="audio/*">
+      </div>
+      <div id="instrumentalPanel" hidden>
+        <div class="row"><label>Parts without singing</label>
+          <div class="pair compact">
+            <button type="button" id="suggestAreas" class="light compact-btn" title="Find quieter sections. Clear existing regions to suggest again.">Suggest</button>
+            <button type="button" id="addArea" class="light compact-btn">Add at playhead</button>
+            <button type="button" id="clearAreas" class="light compact-btn">Clear</button>
+          </div>
+        </div>
+        <small>Times are seconds in the backing file. Spread over backing keeps notes out of these parts.</small>
+        <div id="instrumentalAreas"></div>
+      </div>
     </div>
-    <small>Review gaps in original backing seconds. Match backing skips shaded regions when you apply the fit.</small>
-    <div id="instrumentalAreas"></div>
-  </div>
+  </details>
   <div id="scoreWarning" class="inline-warning" role="alert" hidden></div>
   <div class="roll-toolbar">
     <button type="button" class="play" id="rollPlay" aria-label="Play from playhead"><i data-icon="play"></i></button>
@@ -169,15 +204,24 @@
 <div class="row"><span>Vocal level</span><output id="vocalGainVal"></output></div>
 <input id="vocalGain" aria-label="Vocal level" type="range" min="0" max="2" step=".05">
 <div class="rule"></div>
-<div class="tips">
-  <strong>For optimal singing results</strong>
-  <ul>
-    <li>Use one clean syllable per clip (0.3–1.2 s) with a steady vowel.</li>
-    <li>Trim silence, clicks, and breaths tightly using the orange markers.</li>
-    <li>Match BPM and Beat 0 offset to the backing track.</li>
-    <li>Stay within roughly 5–7 semitones of the clip’s spoken pitch.</li>
-  </ul>
-</div>
+<details class="more-options" id="moreOptionsBox">
+  <summary>More options</summary>
+  <div class="more-options-body">
+    <label class="option-toggle"><input type="checkbox" id="useSungVowels"> Use sung vowels</label>
+    <small class="option-hint">Blend matching Singer profile vowels into long generated notes. Record them in Guided syllables.</small>
+    <label class="option-toggle"><input type="checkbox" id="preferPhrases"> Prefer whole phrases</label>
+    <small class="option-hint">Choose a Narration voice with a clear, transcribed reading. Fit lyrics first. Individual clips serve as backups.</small>
+    <div class="tips">
+      <strong>For optimal singing results</strong>
+      <ul>
+        <li>Use one clean syllable per clip (0.3–1.2 s) with a steady vowel.</li>
+        <li>Trim silence, clicks, and breaths tightly using the orange markers.</li>
+        <li>Match BPM and Beat 0 offset to the backing track.</li>
+        <li>Stay within roughly 5–7 semitones of the clip’s spoken pitch.</li>
+      </ul>
+    </div>
+  </div>
+</details>
 <details class="seedvc-box" id="seedvcBox">
   <summary>Voice refinement (External Seed-VC)</summary>
   <p class="seedvc-note">Optional external Seed-VC install (GPL-3.0, not bundled). Runs offline on this Mac.</p>
@@ -210,10 +254,6 @@
   <button type="button" class="light" id="playMix"><i data-icon="play"></i>Mix</button>
   <button type="button" class="light" id="playVocal"><i data-icon="wave"></i>Vocal</button>
 </div>
-<label><input type="checkbox" id="useSungVowels"> Use sung vowels</label>
-<small>Blend matching Singer profile vowels into long generated notes. Record them in Guided syllables.</small>
-<label><input type="checkbox" id="preferPhrases"> Prefer whole phrases</label>
-<small>Choose a Narration voice with a clear, transcribed reading. Fit lyrics first. Individual clips serve as backups.</small>
 <button type="button" id="renderMix" class="primary" style="width:100%"><i data-icon="wave"></i>Render mix</button>
 <button type="button" id="stopSing" class="light" style="width:100%;margin-top:8px" hidden>Stop render</button>
 <button type="button" id="exportMix" class="light" style="width:100%;margin-top:8px" disabled>Export audio…</button>
@@ -262,9 +302,11 @@
   <label id="clipTranscriptLabel" for="clipTranscript">Original recording transcript (edit and review)</label>
   <div class="pair compact">
     <select id="clipPromptSelect" class="compact-select" aria-label="Text to read" hidden>
-      <option value="0">English</option>
-      <option value="1">Russian</option>
-      <option value="2">My own words</option>
+      <option value="0">English · all sounds</option>
+      <option value="1">Russian · all sounds</option>
+      <option value="2">English</option>
+      <option value="3">Russian</option>
+      <option value="4">My own words</option>
     </select>
     <button id="suggestClipTranscript" type="button" class="light">Suggest transcript</button>
   </div>
@@ -295,16 +337,19 @@
 </form></dialog>
 
 <dialog id="guidedDialog" aria-labelledby="guidedTitle">
-  <div class="row"><h2 id="guidedTitle">Guided syllable recording</h2><button type="button" class="close" aria-label="Close">×</button></div>
+  <div class="row"><h2 id="guidedTitle">Record a voice</h2><button type="button" class="close" aria-label="Close">×</button></div>
   <p id="guidedIntro"></p>
   <div id="guidedModeBar" class="mode-tabs" role="tablist" aria-label="Guided recording mode">
-    <button type="button" role="tab" data-guided-mode="syllables" aria-selected="true">Syllables</button>
+    <button type="button" role="tab" data-guided-mode="syllables" aria-selected="false">Syllables</button>
+    <button type="button" role="tab" data-guided-mode="karaoke" aria-selected="true">Karaoke</button>
     <button type="button" role="tab" data-guided-mode="long" aria-selected="false">Longer sample (3–30 s)</button>
   </div>
   <div class="grid-fields" style="margin-top:8px">
     <div id="guidedPackWrap"><label for="guidedPack">Pack</label>
       <select id="guidedPack">
         <option value="solfege">Solfege (do–ti)</option>
+        <option value="essentials">Common English syllables</option>
+        <option value="russian">Common Russian syllables</option>
         <option value="vowels">Core vowels</option>
         <option value="profile">Singer profile</option>
         <option value="songMissing">Song’s missing syllables</option>
@@ -318,9 +363,11 @@
     <div class="row" style="margin-top:12px">
       <label for="guidedReadingText">Text to read / exact words spoken</label>
       <select id="guidedPromptSelect" class="compact-select" aria-label="Text to read">
-        <option value="0">English</option>
-        <option value="1">Russian</option>
-        <option value="2">My own words</option>
+        <option value="0">English · all sounds</option>
+        <option value="1">Russian · all sounds</option>
+        <option value="2">English</option>
+        <option value="3">Russian</option>
+        <option value="4">My own words</option>
       </select>
     </div>
     <textarea id="guidedReadingText" rows="3"></textarea>
@@ -329,6 +376,23 @@
   </div>
   <div id="guidedSyllablesSection">
   <div id="guidedProgress" class="guided-pills" aria-label="Syllable progress"></div>
+  <div id="karaokeSection" hidden>
+    <div id="karaokeCard" class="karaoke-card">
+      <span id="karaokeStep" class="muted">1 of 7</span>
+      <div id="karaokeHold" class="karaoke-hold">d — ohhh</div>
+      <span id="karaokeHint" class="guided-hint"></span>
+      <span id="karaokeNote" class="karaoke-note"></span>
+      <div id="karaokeMeter" class="karaoke-meter" role="img" aria-label="Pitch meter" hidden><div id="karaokeDot" class="karaoke-dot" hidden></div></div>
+      <div id="karaokeStatus" class="karaoke-status" role="status">Press Start karaoke and sing each one when the bar moves.</div>
+    </div>
+    <div class="karaoke-settings">
+      <label class="inline-field">Octave <select id="karaokeOctave" class="compact-select"><option value="-12">Lower</option><option value="0" selected>Middle</option><option value="12">Higher</option></select></label>
+      <label class="inline-field">Pass mark <select id="karaokePass" class="compact-select"><option value="100">Relaxed</option><option value="60" selected>Normal</option><option value="35">Strict</option></select></label>
+    </div>
+    <label class="seedvc-check" style="margin-top:8px"><input id="karaokeHeadphones" type="checkbox"> I’m wearing headphones: keep the tone playing while I sing</label>
+    <div id="karaokeNoteMsg" class="inline-warning" role="alert" hidden></div>
+    <div id="phoneImportStatus" class="karaoke-import-status" role="status" hidden></div>
+  </div>
   <div id="guidedBody" class="guided-prompt">
     <span id="guidedStep" class="muted">1 of 7</span>
     <strong id="guidedTarget">do</strong>
@@ -346,6 +410,9 @@
   <label id="guidedAutoWrap" class="seedvc-check" style="margin-top:10px"><input id="guidedAutoAdvance" type="checkbox" checked> Auto-save &amp; advance after cleaning</label>
   <div class="row" style="margin-top:12px">
     <div class="pair compact">
+      <button type="button" id="karaokeStartBtn" class="primary" hidden>Start karaoke</button>
+      <button type="button" id="importPhoneBtn" class="light" hidden>Import from phone…</button>
+      <input hidden type="file" id="phoneFile" accept=".zip,.wav,application/zip,audio/wav">
       <button type="button" id="guidedCapture" class="light"><span class="dot"></span>Start recording</button>
       <button type="button" id="guidedSkip" class="light">Skip</button>
     </div>
@@ -375,5 +442,6 @@
 </div>
 <div id="trimAnnounce" class="visually-hidden" aria-live="polite"></div>
 <div id="alert" role="alert" hidden></div>
+<script src="karaoke.js"></script>
 <script src="studio.js"></script>
 </body></html>

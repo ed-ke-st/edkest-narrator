@@ -45,7 +45,36 @@ def check_guide_notes(guide):
         assert abs(result["tuningCents"] - cents) <= 8, (name, result["tuningCents"])
 
 
+def check_drifting_grid():
+    audio = np.zeros(120*n.RATE, dtype=np.float32)
+    clicks = np.cumsum(np.linspace(.49, .51, 240))
+    for click in clicks:
+        start = round(click*n.RATE)
+        audio[start:start+100] = .8
+    _, tracked = singing.backing_grid(audio)
+    assert tracked[-1] > 119
+    assert np.min(abs(clicks - tracked[-1])) < .05
+
+    grid = np.cumsum(np.r_[0, np.linspace(.48, .57, 240)]).tolist()
+    score = dict(bpm=120, offset=.25, seconds=130, beatGrid=grid, defaultVoice="v",
+                 phrases=[dict(notes=[dict(beat=230.5, beats=1, midi=60, lyric="ah")])])
+    timeline = singing.BeatTimeline(score)
+    for beat in [-1, 0, .25, 117.75, 240, 241.5]:
+        assert abs(timeline.beat(timeline.seconds(beat)) - beat) < 1e-9
+    expected = round((.25 + (grid[230] + grid[231])/2)*n.RATE)
+    assert next(singing.schedule(score, 130*n.RATE))[0] == expected
+    singing.fit_timing(score)
+    assert next(singing.schedule(score, 130*n.RATE))[0] == expected
+    assert singing.BeatTimeline(dict(bpm=120)).seconds(230.5) == 115.25
+    half = singing.fit_timing(dict(score, tempoFactor=.5))
+    assert half["bpm"] == 60 and half["beatGrid"] == grid[::2]
+    double = singing.fit_timing(dict(score, tempoFactor=2))
+    assert double["bpm"] == 240 and double["beatGrid"][::2] == grid
+    assert singing.fit_timing(dict(score, beatGrid=[], tempoFactor=2))["beatGrid"] == []
+
+
 def test():
+    check_drifting_grid()
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         clock = np.arange(n.RATE // 2) / n.RATE

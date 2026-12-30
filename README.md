@@ -1,5 +1,11 @@
 # EdKest Narrator
 
+Your words. Your voice. Your machine.
+
+An open-source desktop application for local AI voice cloning and narration. Record a short sample, paste your text and generate speech in your own voice.
+
+No subscriptions. No generation credits. No uploading your voice to somebody else's server.
+
 Record a few sentences. Paste a chapter. If the last line of a joke lands badly, give just that passage another take.
 
 EdKest Narrator is a local voice cloning and narration editor for Apple silicon Macs. It uses Qwen3-TTS through MLX Audio. You provide a reference recording, the words you spoke and the script you want read aloud. No Claude, ChatGPT, API key or speech subscription is required.
@@ -75,6 +81,8 @@ Software installation and model downloads use the internet. The app processes yo
 Older project folders are left untouched. Reimport your voice and chapter files to use them here. Keep private recordings, scripts, exported audio and unredacted logs out of public issues and Git history.
 
 ## Development
+
+The [singing workspace](docs/singing.md) in both apps supports local audio analysis, typed lyrics, phrase voices and timed notes over a backing track.
 
 For the optional VS Code workflow, read [Start here](START-HERE.md). The assistant tools are separate from the apps.
 
