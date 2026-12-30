@@ -4,7 +4,7 @@ Both Mac apps use the same Qwen checkpoint and model wrapper in `engine/narrator
 
 ## SwiftUI worker
 
-The native app keeps `engine/native_worker.py` alive, sends JSON lines and listens for events by request ID. The worker accepts plan, generate, export and cancel. It unloads the model after five idle minutes. Each app build includes a copy of the engine source, so rebuild both after changing Python. See `tests/test_native.py` for executable examples.
+The native app keeps `engine/native_worker.py` alive, sends JSON lines and listens for events by request ID. The worker accepts plan, generate, export, sing, analyze, lyrics, export_audio and cancel. It unloads the model after five idle minutes. Each app build includes a copy of the engine source (including `singing.py`), so rebuild both after changing Python. See `tests/test_native.py` for executable examples.
 
 Native default-voice retakes are keyed by passage text within a project. An explicit assignment has its own take choice. Expressiveness adjusts the sampling temperature. It cannot guarantee a particular emotional delivery. Playback and export use a pause multiplier.
 

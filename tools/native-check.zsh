@@ -15,16 +15,17 @@ xcrun --sdk macosx --show-sdk-version
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 xcrun swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
-  native/Sources/Engine.swift native/Sources/Store.swift tests/NativeSmoke.swift \
+  native/Sources/Engine.swift native/Sources/Store.swift native/Sources/Karaoke.swift tests/NativeSmoke.swift \
   -o "$work/NativeSmoke"
-"$work/NativeSmoke"
+node tests/test_karaoke_web.cjs "$work/phone.zip"
+NARRATOR_PHONE_ZIP="$work/phone.zip" "$work/NativeSmoke"
 zsh native/build.sh
 app="$PWD/native/dist/EdKest Narrator.app"
 plutil -lint "$app/Contents/Info.plist"
 test -n "$(plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist")"
 test -x "$app/Contents/MacOS/Narrator"
 codesign --verify --deep --strict "$app"
-for file in narrator.py native_worker.py requirements.txt setup.zsh; do
+for file in narrator.py native_worker.py singing.py requirements.txt setup.zsh; do
   cmp "engine/$file" "$app/Contents/Resources/$file"
 done
 echo "Native build, local signature, microphone description and resources verified."

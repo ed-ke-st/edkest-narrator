@@ -3,60 +3,377 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src blob:; img-src 'self' data:; connect-src 'none'">
 <title>EdKest Studio</title><link href="style.css" rel="stylesheet"></head>
 <body>
-<header><div class="brand"><svg viewBox="0 0 42 36" width="36" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"><path d="M3 16v5m6-11v16m6-22v27m6-20v14m6-19v24m6-16v9m6-7v4"/></svg>EdKest <span>Studio</span></div>
-<span id="saved">Local project</span><button id="openHistory" class="light"><i data-icon="clock"></i>Takes</button><button id="folder" title="Show output in Finder" aria-label="Show output in Finder"><i data-icon="folder"></i></button></header>
+<header>
+<div class="brand"><svg viewBox="0 0 42 36" width="36" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" aria-hidden="true"><path d="M3 16v5m6-11v16m6-22v27m6-20v14m6-19v24m6-16v9m6-7v4"/></svg>EdKest <span>Studio</span></div>
+<div id="workspaceTabs" role="tablist" aria-label="Workspace">
+  <button type="button" role="tab" id="tab-narration" aria-selected="true" tabindex="0">Narration</button>
+  <button type="button" role="tab" id="tab-singing" aria-selected="false" tabindex="-1">Singing</button>
+</div>
+<span id="saved">Local project</span><button type="button" id="openHistory" class="light"><i data-icon="clock"></i>Takes</button><button type="button" id="folder" title="Show output in Finder" aria-label="Show output in Finder"><i data-icon="folder"></i></button>
+</header>
 <main>
+<div id="panel-narration" class="workspace" role="tabpanel" aria-labelledby="tab-narration">
 <aside>
-<div class="sidehead"><label for="project">Project</label><button id="new" title="New project" aria-label="New project"><i data-icon="plus"></i></button></div>
+<div class="pane-rail" aria-label="Collapsed narration sidebar">
+  <button type="button" class="rail-btn" data-toggle-pane="left" title="Expand sidebar" aria-label="Expand sidebar"><i data-icon="panelLeft"></i></button>
+  <div class="rail-sep"></div>
+  <button type="button" class="rail-btn" data-click="new" title="New project" aria-label="New project"><i data-icon="plus"></i></button>
+  <button type="button" class="rail-btn" data-click="add" title="Add chapter" aria-label="Add chapter"><i data-icon="file"></i></button>
+  <button type="button" class="rail-btn" data-click="import" title="Import text" aria-label="Import text"><i data-icon="up"></i></button>
+</div>
+<div class="pane-body">
+<div class="sidehead"><label for="project">Project</label><div class="pair compact"><button type="button" id="new" title="New project" aria-label="New project"><i data-icon="plus"></i></button><button type="button" class="small" data-toggle-pane="left" title="Collapse sidebar" aria-label="Collapse sidebar"><i data-icon="panelLeft"></i></button></div></div>
 <select id="project" aria-label="Project"></select>
-<div id="languages"><button data-lang="en">English</button><button data-lang="ru">Русский</button></div>
-<div class="sidehead"><label>Chapters</label><button id="add" title="Add chapter" aria-label="Add chapter"><i data-icon="plus"></i></button></div>
-<nav id="chapters"></nav>
-<button id="import" class="light"><i data-icon="file"></i>Import text</button>
+<div id="languages"><button type="button" data-lang="en">English</button><button type="button" data-lang="ru">Русский</button></div>
+<div class="sidehead"><label>Chapters</label><button type="button" id="add" title="Add chapter" aria-label="Add chapter"><i data-icon="plus"></i></button></div>
+<nav id="chapters" aria-label="Chapters"></nav>
+<button type="button" id="import" class="light"><i data-icon="file"></i>Import text</button>
 <input hidden id="textFile" type="file" accept=".txt,.md,text/plain" multiple>
+</div>
 </aside>
 <section class="editor">
-<div class="row"><label for="title">Project title</label><button class="small" id="passages">Passage voices</button><button class="small" id="remove">Remove chapter</button></div>
+<div class="row"><label for="title">Project title</label><button type="button" class="small" id="passages">Passage voices</button><button type="button" class="small" id="remove">Remove chapter</button></div>
 <input id="title" placeholder="Untitled project" maxlength="100">
 <div class="rule"></div>
 <textarea id="script" aria-label="Narration script" placeholder="Write or paste your script here. Separate paragraphs with a blank line."></textarea>
 <div class="row info"><span id="stats"></span><span id="selected">Select text to preview</span></div>
 </section>
 <section class="panel">
-<div class="row"><label for="voice">Default voice</label><button id="edit" class="small">Transcript</button></div>
+<div class="pane-rail" aria-label="Collapsed narration inspector">
+  <button type="button" class="rail-btn" data-toggle-pane="right" title="Expand inspector" aria-label="Expand inspector"><i data-icon="panelRight"></i></button>
+  <div class="rail-sep"></div>
+  <button type="button" class="rail-btn" data-click="play" title="Play voice sample" aria-label="Play voice sample"><i data-icon="play"></i></button>
+  <button type="button" class="rail-btn" data-click="record" title="Record voice sample" aria-label="Record voice sample"><i data-icon="mic"></i></button>
+  <button type="button" class="rail-btn" data-click="upload" title="Import voice sample" aria-label="Import voice sample"><i data-icon="up"></i></button>
+  <div class="grow"></div>
+  <button type="button" class="rail-btn" data-click="preview" title="Preview passage" aria-label="Preview passage"><i data-icon="play"></i></button>
+  <button type="button" class="rail-btn accent" data-click="generate" title="Generate chapter" aria-label="Generate chapter"><i data-icon="wave"></i></button>
+</div>
+<div class="pane-body">
+<div class="row"><label for="voice">Default voice</label><div class="pair compact"><button type="button" id="edit" class="small">Details &amp; trim</button><button type="button" class="small" data-toggle-pane="right" title="Collapse inspector" aria-label="Collapse inspector"><i data-icon="panelRight"></i></button></div></div>
 <select id="voice"></select>
 <p id="first" hidden>Record 10–15 seconds in a quiet room, or import a clip you have permission to use.</p>
-<div class="wavebox" id="wavebox"><button class="play" id="play" aria-label="Play voice sample"><i data-icon="play"></i></button><canvas id="wave" width="480" height="140"></canvas><span id="length">—</span></div>
-<div class="pair"><button class="light" id="record"><span class="dot"></span>Record</button><button class="light" id="upload"><i data-icon="up"></i>Import</button></div>
+<div class="wavebox" id="wavebox"><button type="button" class="play" id="play" aria-label="Play voice sample"><i data-icon="play"></i></button><canvas id="wave" width="480" height="140"></canvas><span id="length">—</span></div>
+<div class="pair"><button type="button" class="light" id="record"><span class="dot"></span>Record</button><button type="button" class="light" id="upload"><i data-icon="up"></i>Import</button></div>
 <input hidden type="file" id="voiceFile" accept="audio/*,.wav,.m4a,.mp3">
 <div class="rule"></div>
-<div class="row"><label>Delivery</label><button id="reset" class="small">Reset</button></div>
+<div class="row"><label>Delivery</label><button type="button" id="reset" class="small">Reset</button></div>
 <div class="row"><span>Pace</span><output id="paceValue"></output></div><input id="pace" aria-label="Pace" type="range" min=".75" max="1.25" step=".05">
 <div class="row"><span>Paragraph pause</span><output id="pauseValue"></output></div><input id="pause" aria-label="Paragraph pause" type="range" min="0" max="2" step=".05">
-<div class="row"><span>Take</span><div class="counter"><button id="minus" aria-label="Previous take">−</button><b id="take"></b><button id="plus" aria-label="Next take">+</button></div></div>
+<div class="row"><span>Take</span><div class="counter"><button type="button" id="minus" aria-label="Previous take">−</button><b id="take"></b><button type="button" id="plus" aria-label="Next take">+</button></div></div>
 <div class="grow"></div>
-<button id="preview" class="light"><i data-icon="play"></i><span>Preview passage</span></button>
-<div class="pair generate"><button id="generate" class="primary"><i data-icon="wave"></i>Generate chapter</button><button class="primary" id="scope" title="Choose generation range" aria-label="Choose generation range">⌄</button></div>
-<div id="ranges" hidden><button data-scope="chapter">Current chapter</button><button data-scope="book">Entire project</button></div>
+<button type="button" id="preview" class="light"><i data-icon="play"></i><span>Preview passage</span></button>
+<div class="pair generate"><button type="button" id="generate" class="primary"><i data-icon="wave"></i>Generate chapter</button><button type="button" class="primary" id="scope" title="Choose generation range" aria-label="Choose generation range">⌄</button></div>
+<div id="ranges" hidden><button type="button" data-scope="chapter">Current chapter</button><button type="button" data-scope="book">Entire project</button></div>
+</div>
 </section>
+</div>
+
+<div id="panel-singing" class="workspace" role="tabpanel" aria-labelledby="tab-singing" hidden>
+<aside>
+<div class="pane-rail" aria-label="Collapsed singing sidebar">
+  <button type="button" class="rail-btn" data-toggle-pane="left" title="Expand sidebar" aria-label="Expand sidebar"><i data-icon="panelLeft"></i></button>
+  <div class="rail-sep"></div>
+  <button type="button" class="rail-btn" data-click="newSong" title="New song" aria-label="New song"><i data-icon="plus"></i></button>
+  <div class="rail-sep"></div>
+  <button type="button" class="rail-btn" data-click="clipPrev" title="Previous clip" aria-label="Previous clip"><i data-icon="prev"></i></button>
+  <button type="button" class="rail-btn" data-click="clipPlayPause" title="Play or pause clips" aria-label="Play or pause clips"><i data-icon="play"></i></button>
+  <button type="button" class="rail-btn" data-click="clipNext" title="Next clip" aria-label="Next clip"><i data-icon="next"></i></button>
+  <div class="rail-sep"></div>
+  <button type="button" class="rail-btn" data-click="recordClip" title="Record syllable or singer" aria-label="Record syllable or singer"><i data-icon="mic"></i></button>
+  <button type="button" class="rail-btn" data-click="guidedClips" title="Guided pack (do–re–mi)" aria-label="Guided pack"><i data-icon="note"></i></button>
+  <button type="button" class="rail-btn" data-click="importClip" title="Import clip" aria-label="Import clip"><i data-icon="up"></i></button>
+</div>
+<div class="pane-body">
+<div class="sidehead"><label for="songSelect">Song</label><div class="pair compact"><button type="button" id="newSong" title="New song" aria-label="New song"><i data-icon="plus"></i></button><button type="button" class="small" data-toggle-pane="left" title="Collapse sidebar" aria-label="Collapse sidebar"><i data-icon="panelLeft"></i></button></div></div>
+<select id="songSelect" aria-label="Song"></select>
+<button type="button" class="small align-start" id="deleteSong">Delete song</button>
+<div id="area-clips" class="focus-area clips-area" data-area="clips">
+  <div class="sidehead"><label>Syllable clips</label><span id="clipCount" class="badge">0</span></div>
+  <div class="clip-transport" role="group" aria-label="Syllable clip playback">
+    <button type="button" class="small" id="clipPrev" title="Previous clip" aria-label="Previous clip"><i data-icon="prev"></i></button>
+    <button type="button" class="small" id="clipPlayPause" title="Play clips sequentially (Space)" aria-label="Play clips sequentially"><i data-icon="play"></i></button>
+    <button type="button" class="small" id="clipNext" title="Next clip" aria-label="Next clip"><i data-icon="next"></i></button>
+    <span id="clipNow" class="clip-now">Space plays all</span>
+  </div>
+  <div id="clipList" class="clip-list"></div>
+  <div class="pair"><button type="button" class="light" id="recordClip"><span class="dot"></span>Record</button><button type="button" class="light" id="importClip"><i data-icon="up"></i>Import</button></div>
+  <button type="button" class="light compact-btn" id="guidedClips" style="width:100%;margin-top:6px"><i data-icon="wave"></i>Guided pack (do–re–mi)</button>
+  <input hidden type="file" id="clipFile" accept="audio/*,.wav,.m4a,.mp3">
+</div>
+</div>
+</aside>
+<section class="editor singing-editor">
+<div class="row"><label for="songTitle">Song title</label><div class="pair compact"><button type="button" class="small" id="importScoreJson">Import JSON</button><button type="button" class="small" id="exportScoreJson">Export JSON</button></div></div>
+<input id="songTitle" placeholder="Untitled song" maxlength="100">
+<div class="rule"></div>
+<div id="area-backing" class="card focus-area" data-area="backing">
+  <div class="row"><label>Backing track</label><span id="backingName" class="muted">None imported</span><button type="button" class="light compact-btn" id="importBacking">Import backing…</button></div>
+  <input hidden type="file" id="backingFile" accept="audio/*,.wav,.m4a,.mp3,.flac,.aiff,.ogg">
+  <div id="backingTrimmerHost" hidden></div>
+  <p id="backingEmpty" class="muted-note">Import an original or authorized instrumental track. You can trim its start and end right here.</p>
+  <div class="grid-fields">
+    <label class="inline-field">BPM <input id="songBpm" type="number" min="30" max="300" step="1" value="90"></label>
+    <label class="inline-field">Beat 0 offset (s) <input id="songOffset" type="number" min="0" step="0.05" value="0"></label>
+  </div>
+</div>
+<div class="card" style="margin-top:18px">
+  <div class="row"><label for="lyrics">Lyrics</label><div class="pair compact"><select id="lyricsTarget" aria-label="Lyrics target phrase" class="compact-select" hidden></select><button type="button" class="light compact-btn" id="fitLyrics">Fit lyrics to notes</button></div></div>
+  <textarea id="lyrics" rows="3" placeholder="One line per phrase. Suggested syllables are editable. Use hyphens to choose your own splits."></textarea>
+  <span id="lyricsTargetHint" class="muted" style="max-width:none" hidden></span>
+</div>
+<div id="area-melody" class="card focus-area" data-area="melody" style="margin-top:18px">
+  <div class="row"><label>Phrases &amp; melody</label><span id="mixOutdated" class="outdated-badge" hidden>Mix outdated — Render mix to update</span><button type="button" class="light compact-btn" id="detectMelody">Import guide melody…</button><input hidden type="file" id="guideFile" accept="audio/*"><button type="button" class="light compact-btn" id="fitTiming">Repair timing</button><button type="button" class="light compact-btn" id="matchBacking">Match backing</button><button type="button" class="light compact-btn" id="addPhrase"><i data-icon="plus"></i>Add phrase</button></div>
+  <div id="instrumentalPanel" hidden>
+    <div class="row"><label>Instrumentals</label>
+      <button id="suggestAreas" class="light compact-btn" title="Clear existing regions to suggest again">Suggest</button>
+      <button id="addArea" class="light compact-btn">Add at playhead</button>
+      <button id="clearAreas" class="light compact-btn">Clear</button>
+    </div>
+    <small>Review gaps in original backing seconds. Match backing skips shaded regions when you apply the fit.</small>
+    <div id="instrumentalAreas"></div>
+  </div>
+  <div id="scoreWarning" class="inline-warning" role="alert" hidden></div>
+  <div class="roll-toolbar">
+    <button type="button" class="play" id="rollPlay" aria-label="Play from playhead"><i data-icon="play"></i></button>
+    <span id="rollTime" class="trim-readout">0.00 s</span>
+    <span class="roll-hint">⌘-click to select · Drag to move · Edge resizes</span>
+    <div class="roll-zoom" role="group" aria-label="Melody roll zoom">
+      <button type="button" class="small" id="rollZoomOut" aria-label="Zoom out melody roll">−</button>
+      <button type="button" class="small" id="rollZoomReset" title="Reset zoom to 100%">100%</button>
+      <button type="button" class="small" id="rollZoomIn" aria-label="Zoom in melody roll">+</button>
+    </div>
+  </div>
+  <div id="rollViewport"><div id="melodyRoll"></div></div>
+  <div id="phraseList" class="phrase-list"></div>
+</div>
+</section>
+<section class="panel">
+<div class="pane-rail" aria-label="Collapsed singing inspector">
+  <button type="button" class="rail-btn" data-toggle-pane="right" title="Expand inspector" aria-label="Expand inspector"><i data-icon="panelRight"></i></button>
+  <div class="rail-sep"></div>
+  <button type="button" class="rail-btn" data-click="playMix" title="Play mix" aria-label="Play mix"><i data-icon="play"></i></button>
+  <button type="button" class="rail-btn" data-click="playVocal" title="Play vocal" aria-label="Play vocal"><i data-icon="wave"></i></button>
+  <div class="grow"></div>
+  <button type="button" class="rail-btn" id="railStopSing" data-click="stopSing" title="Stop render" aria-label="Stop render" hidden><i data-icon="stop"></i></button>
+  <button type="button" class="rail-btn accent" data-click="renderMix" title="Render mix" aria-label="Render mix"><i data-icon="note"></i></button>
+  <button type="button" class="rail-btn" data-click="exportMix" title="Export audio" aria-label="Export audio"><i data-icon="export"></i></button>
+</div>
+<div class="pane-body">
+<div class="row"><label for="defaultSinger">Default singer</label><button type="button" class="small" data-toggle-pane="right" title="Collapse inspector" aria-label="Collapse inspector"><i data-icon="panelRight"></i></button></div>
+<select id="defaultSinger" style="margin:9px 0 12px"></select>
+<div class="rule"></div>
+<label>Mix levels</label>
+<div class="row" style="margin-top:10px"><span>Backing level</span><output id="backingGainVal"></output></div>
+<input id="backingGain" aria-label="Backing level" type="range" min="0" max="1" step=".05">
+<div class="row"><span>Vocal level</span><output id="vocalGainVal"></output></div>
+<input id="vocalGain" aria-label="Vocal level" type="range" min="0" max="2" step=".05">
+<div class="rule"></div>
+<div class="tips">
+  <strong>For optimal singing results</strong>
+  <ul>
+    <li>Use one clean syllable per clip (0.3–1.2 s) with a steady vowel.</li>
+    <li>Trim silence, clicks, and breaths tightly using the orange markers.</li>
+    <li>Match BPM and Beat 0 offset to the backing track.</li>
+    <li>Stay within roughly 5–7 semitones of the clip’s spoken pitch.</li>
+  </ul>
+</div>
+<details class="seedvc-box" id="seedvcBox">
+  <summary>Voice refinement (External Seed-VC)</summary>
+  <p class="seedvc-note">Optional external Seed-VC install (GPL-3.0, not bundled). Runs offline on this Mac.</p>
+  <div class="seedvc-row">
+    <span class="seedvc-label">Seed-VC folder</span>
+    <div class="seedvc-pick"><span id="seedvcDirText" class="seedvc-path">Not set</span><button type="button" class="small" id="pickSeedvcDir">Choose…</button></div>
+  </div>
+  <div class="seedvc-row">
+    <span class="seedvc-label">Seed-VC Python</span>
+    <div class="seedvc-pick"><span id="seedvcPyText" class="seedvc-path">Not set</span><button type="button" class="small" id="pickSeedvcPy">Choose…</button></div>
+  </div>
+  <div class="seedvc-controls">
+    <label for="seedvcSteps">Steps <input id="seedvcSteps" type="number" min="10" max="50" step="5" value="35"></label>
+    <label for="seedvcShift">Pitch shift (st) <input id="seedvcShift" type="number" min="-12" max="12" step="1" value="0"></label>
+  </div>
+  <label class="seedvc-check"><input id="seedvcOffline" type="checkbox" checked> Offline only</label>
+  <div class="seedvc-row">
+    <span class="seedvc-label">Guide vocal (optional)</span>
+    <div class="seedvc-pick">
+      <span id="seedvcGuideText" class="seedvc-path">Uses rendered Vocal.wav</span>
+      <button type="button" class="small" id="pickSeedvcGuide">Choose guide…</button>
+      <button type="button" class="small" id="clearSeedvcGuide" hidden>Clear</button>
+    </div>
+  </div>
+  <button type="button" id="refineSeedvc" class="light" style="width:100%;margin-top:8px" disabled>Refine with Seed-VC</button>
+</details>
+<div class="grow"></div>
+<div id="singSourceSummary" class="source-summary" hidden></div>
+<div class="pair" style="margin-bottom:8px" id="singPlayRow" hidden>
+  <button type="button" class="light" id="playMix"><i data-icon="play"></i>Mix</button>
+  <button type="button" class="light" id="playVocal"><i data-icon="wave"></i>Vocal</button>
+</div>
+<label><input type="checkbox" id="useSungVowels"> Use sung vowels</label>
+<small>Blend matching Singer profile vowels into long generated notes. Record them in Guided syllables.</small>
+<label><input type="checkbox" id="preferPhrases"> Prefer whole phrases</label>
+<small>Choose a Narration voice with a clear, transcribed reading. Fit lyrics first. Individual clips serve as backups.</small>
+<button type="button" id="renderMix" class="primary" style="width:100%"><i data-icon="wave"></i>Render mix</button>
+<button type="button" id="stopSing" class="light" style="width:100%;margin-top:8px" hidden>Stop render</button>
+<button type="button" id="exportMix" class="light" style="width:100%;margin-top:8px" disabled>Export audio…</button>
+</div>
+</section>
+</div>
 </main>
 <footer><div id="status"><div class="mark"><i data-icon="wave"></i></div><div><strong id="statusText">Ready to read</strong><small id="detail">Qwen3-TTS · Local generation</small></div></div>
 <audio id="player" controls hidden></audio><progress hidden id="progress"></progress>
-<button id="stop" class="light" hidden>Stop</button><button id="show" hidden>Show in Finder</button><button class="light" id="export" hidden>Export</button>
+<button type="button" id="stop" class="light" hidden>Stop</button><button type="button" id="show" hidden>Show in Finder</button><button type="button" class="light" id="export" hidden>Export</button>
 </footer>
-<dialog id="sample">
+
+<dialog id="sample" aria-labelledby="modalTitle">
 <form id="sampleForm"><div class="row"><h2 id="modalTitle">Record a sample</h2><button class="close" type="button" aria-label="Close">×</button></div>
-<p id="guide">Read the words below naturally. Aim for 10–15 seconds in a quiet room.</p>
+<p id="guide">Read the words below naturally. Drag the orange markers to trim before saving.</p>
 <label for="sampleName">Name</label><input id="sampleName" required maxlength="54" placeholder="Evening reading">
 <label for="transcript">Exact words spoken</label><textarea id="transcript" required placeholder="Type the words in the sample, including any improvisations."></textarea>
 <canvas id="meter" width="920" height="76" hidden></canvas>
-<audio controls id="audition" hidden></audio>
+<div id="voiceTrimmerHost" hidden></div>
+<div class="tips">
+  <strong>For optimal narration results</strong>
+  <ul>
+    <li>Aim for 10–15 seconds of clear speech in a quiet room.</li>
+    <li>Trim leading/trailing silence, clicks, and sharp breaths with the orange markers.</li>
+    <li>Match the transcript word-for-word to only the trimmed slice you keep.</li>
+  </ul>
+</div>
 <div id="warning" role="alert"></div>
 <div class="row"><button id="capture" type="button" class="light"><span class="dot"></span>Start recording</button><button id="saveVoice" class="primary">Save sample</button></div>
 </form></dialog>
-<dialog id="passageVoices"><div class="row"><h2>Passage voices</h2><button class="close" aria-label="Close">×</button></div><div id="passageList"></div></dialog>
-<dialog id="history"><div class="row"><h2>Recorded takes</h2><button class="close" aria-label="Close">×</button></div><div id="list"></div></dialog>
-<dialog id="formats"><div class="row"><h2>Export audio</h2><button class="close" aria-label="Close">×</button></div><p>Choose the format to save a copy.</p><div class="pair"><button data-format="wav" class="light">WAV · 24 kHz</button><button data-format="mp3" class="primary">MP3 · 128 kbps</button></div></dialog>
+
+<dialog id="clipDialog" aria-labelledby="clipModalTitle">
+<form id="clipForm"><div class="row"><h2 id="clipModalTitle">Record a syllable clip</h2><button class="close" type="button" aria-label="Close">×</button></div>
+<p id="clipModalDesc">Select a part of the original recording, give it a syllable, and add it to the list. Listen and adjust every selection.</p>
+<div id="clipModeBar" class="mode-tabs" role="tablist" aria-label="Recording mode">
+  <button type="button" role="tab" data-clip-mode="syllables" aria-selected="true">Syllables</button>
+  <button type="button" role="tab" data-clip-mode="long" aria-selected="false">Longer sample (3–30 s)</button>
+</div>
+<div class="grid-fields" style="margin-top:8px">
+  <div id="clipNameWrap"><label for="clipName">Clip name</label><input id="clipName" maxlength="54" placeholder="Singer A · ah"></div>
+  <div id="clipLyricWrap"><label for="clipLyric">Lyric syllable</label><input id="clipLyric" maxlength="32" placeholder="ah"></div>
+  <div><label for="clipSinger">Singer</label><select id="clipSinger"></select></div>
+  <div id="clipNewSingerWrap" hidden><label for="clipNewSingerName">New singer name</label><input id="clipNewSingerName" maxlength="54" placeholder="Alex"></div>
+</div>
+<div class="row" style="margin-top:12px">
+  <label id="clipTranscriptLabel" for="clipTranscript">Original recording transcript (edit and review)</label>
+  <div class="pair compact">
+    <select id="clipPromptSelect" class="compact-select" aria-label="Text to read" hidden>
+      <option value="0">English</option>
+      <option value="1">Russian</option>
+      <option value="2">My own words</option>
+    </select>
+    <button id="suggestClipTranscript" type="button" class="light">Suggest transcript</button>
+  </div>
+</div>
+<textarea id="clipTranscript" rows="2" placeholder="Enter a transcript or suggest one locally. Review it before use."></textarea>
+<canvas id="clipMeter" width="920" height="76" hidden></canvas>
+<div id="clipTrimmerHost" hidden></div>
+<div class="pair"><label>Start (seconds) <input id="clipStartTime" type="number" min="0" step="0.01"></label><label>End (seconds) <input id="clipEndTime" type="number" min="0" step="0.01"></label><button type="button" class="light" id="applyClipTimes">Use times</button></div>
+<div class="row" style="margin-top:10px"><button type="button" class="light" id="suggestClipRegions">Suggest regions</button><button type="button" class="light" id="alignClipTranscript">Align transcript</button><button type="button" class="light" id="addClipRegion">Add selected region</button><button type="button" class="light" id="updateClipRegion" hidden>Update selected region</button></div>
+<p class="muted-note">Suggest regions finds pauses; Align transcript estimates syllable boundaries from your reviewed transcript for manual review.</p>
+<div id="clipRegionList" aria-label="Selected clip regions"></div>
+<div class="tips">
+  <strong>For optimal syllable clips</strong>
+  <ul>
+    <li>Hold one clear, steady syllable (aim for 0.3–1.2 seconds) with minimal vibrato.</li>
+    <li>Drag the orange start and end markers to remove silence, clicks, and breaths.</li>
+    <li>Record close to the mic in a quiet space without clipping or heavy reverb.</li>
+  </ul>
+</div>
+<div id="clipWarning" role="alert"></div>
+<div class="row">
+  <div class="pair compact">
+    <button id="captureClip" type="button" class="light"><span class="dot"></span>Start recording</button>
+    <button id="deleteClipBtn" type="button" class="light" hidden>Delete</button>
+  </div>
+  <button id="saveClip" class="primary">Save clip</button><button id="saveClipRegions" type="button" class="primary" hidden>Save selected clips</button>
+</div>
+</form></dialog>
+
+<dialog id="guidedDialog" aria-labelledby="guidedTitle">
+  <div class="row"><h2 id="guidedTitle">Guided syllable recording</h2><button type="button" class="close" aria-label="Close">×</button></div>
+  <p id="guidedIntro"></p>
+  <div id="guidedModeBar" class="mode-tabs" role="tablist" aria-label="Guided recording mode">
+    <button type="button" role="tab" data-guided-mode="syllables" aria-selected="true">Syllables</button>
+    <button type="button" role="tab" data-guided-mode="long" aria-selected="false">Longer sample (3–30 s)</button>
+  </div>
+  <div class="grid-fields" style="margin-top:8px">
+    <div id="guidedPackWrap"><label for="guidedPack">Pack</label>
+      <select id="guidedPack">
+        <option value="solfege">Solfege (do–ti)</option>
+        <option value="vowels">Core vowels</option>
+        <option value="profile">Singer profile</option>
+        <option value="songMissing">Song’s missing syllables</option>
+      </select>
+    </div>
+    <div id="guidedNameWrap"><label for="guidedName">Pack name</label><input id="guidedName" maxlength="40" value="My Voice" placeholder="My Voice"></div>
+    <div><label for="guidedSinger">Singer</label><select id="guidedSinger"></select></div>
+    <div id="guidedNewSingerWrap" hidden><label for="guidedNewSingerName">New singer name</label><input id="guidedNewSingerName" maxlength="54" placeholder="Alex"></div>
+  </div>
+  <div id="guidedLongSection" hidden>
+    <div class="row" style="margin-top:12px">
+      <label for="guidedReadingText">Text to read / exact words spoken</label>
+      <select id="guidedPromptSelect" class="compact-select" aria-label="Text to read">
+        <option value="0">English</option>
+        <option value="1">Russian</option>
+        <option value="2">My own words</option>
+      </select>
+    </div>
+    <textarea id="guidedReadingText" rows="3"></textarea>
+    <div id="guidedLongTrimmerHost" hidden></div>
+    <div id="guidedLongWarning" class="inline-warning" role="alert" hidden></div>
+  </div>
+  <div id="guidedSyllablesSection">
+  <div id="guidedProgress" class="guided-pills" aria-label="Syllable progress"></div>
+  <div id="guidedBody" class="guided-prompt">
+    <span id="guidedStep" class="muted">1 of 7</span>
+    <strong id="guidedTarget">do</strong>
+    <span id="guidedHint" class="guided-hint">Hold a clear open “oh” on C4</span>
+    <button type="button" id="guidedToneBtn" class="light compact-btn">Play pitch (C4)</button>
+    <button type="button" id="guidedSwitchLongBtn" class="light compact-btn" hidden>Record longer sample first</button>
+  </div>
+  </div>
+  <canvas id="guidedMeter" width="920" height="76" hidden></canvas>
+  <div id="guidedStatusRow" class="guided-status" hidden>
+    <button type="button" id="guidedPlayCleaned" class="play" aria-label="Play cleaned clip" hidden><i data-icon="play"></i></button>
+    <span id="guidedStatus"></span>
+  </div>
+  <div id="guidedError" class="inline-warning" role="alert" hidden></div>
+  <label id="guidedAutoWrap" class="seedvc-check" style="margin-top:10px"><input id="guidedAutoAdvance" type="checkbox" checked> Auto-save &amp; advance after cleaning</label>
+  <div class="row" style="margin-top:12px">
+    <div class="pair compact">
+      <button type="button" id="guidedCapture" class="light"><span class="dot"></span>Start recording</button>
+      <button type="button" id="guidedSkip" class="light">Skip</button>
+    </div>
+    <div class="pair compact">
+      <button type="button" id="guidedSaveLong" class="light" hidden>Save sample</button>
+      <button type="button" id="guidedSaveLongContinue" class="primary" hidden>Save &amp; continue to syllables →</button>
+      <button type="button" id="guidedSaveNext" class="primary" hidden>Save &amp; Next</button>
+      <button type="button" id="guidedClose" class="light">Close</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="passageVoices" aria-labelledby="passageVoicesTitle"><div class="row"><h2 id="passageVoicesTitle">Passage voices</h2><button type="button" class="close" aria-label="Close">×</button></div><div id="passageList"></div></dialog>
+<dialog id="history" aria-labelledby="historyTitle"><div class="row"><h2 id="historyTitle">Recorded takes</h2><button type="button" class="close" aria-label="Close">×</button></div><div id="list"></div></dialog>
+<dialog id="formats" aria-labelledby="formatsTitle"><div class="row"><h2 id="formatsTitle">Export audio</h2><button type="button" class="close" aria-label="Close">×</button></div><p>Choose the format to save a copy.</p><div class="pair"><button type="button" data-format="wav" class="light">WAV · 24 kHz</button><button type="button" data-format="mp3" class="primary">MP3 · 128 kbps</button></div></dialog>
+<dialog id="singFormats" aria-labelledby="singFormatsTitle"><div class="row"><h2 id="singFormatsTitle">Export singing audio</h2><button type="button" class="close" aria-label="Close">×</button></div><p>Save the stereo mix or isolated vocal stem.</p>
+  <div class="pair" style="margin-bottom:8px"><button type="button" data-sing-export="mix:wav" class="light">Mix WAV</button><button type="button" data-sing-export="mix:mp3" class="primary">Mix MP3</button></div>
+  <div class="pair"><button type="button" data-sing-export="vocal:wav" class="light">Vocal WAV</button><button type="button" data-sing-export="vocal:mp3" class="light">Vocal MP3</button></div>
+</dialog>
+<div id="setupView" class="setup-overlay" hidden>
+  <div class="setup-card">
+    <h1>Set up the voice engine</h1>
+    <p>Set Up installs speech packages in Application Support. You need uv or Python 3.11–3.13. The voice model, about 2.5 GB, downloads the first time you generate. Your voice and text stay on this Mac.</p>
+    <button type="button" id="runSetupBtn" class="primary">Set Up</button>
+    <pre id="setupLog" hidden></pre>
+  </div>
+</div>
+<div id="trimAnnounce" class="visually-hidden" aria-live="polite"></div>
 <div id="alert" role="alert" hidden></div>
 <script src="studio.js"></script>
 </body></html>

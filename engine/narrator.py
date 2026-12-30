@@ -159,7 +159,7 @@ class Reader:
         self.ref,self.script=ref,script
         self.model=None
 
-    def load(self):
+    def load(self, local_only=False):
         from huggingface_hub import snapshot_download
         opts=dict(repo_id=MODEL,revision=REV,allow_patterns=["*.json","*.txt","*.safetensors","speech_tokenizer/*"])
         marker=CACHE/("model-"+REV)
@@ -169,8 +169,14 @@ class Reader:
             if (old/"model.safetensors").is_file() and list((old/"speech_tokenizer").glob("*.safetensors")):
                 folder=str(old)
         if not folder:
-            print("Preparing the local model. The first download is about 2.5 GB.")
-            folder=snapshot_download(**opts)
+            if local_only:
+                try:
+                    folder=snapshot_download(**opts, local_files_only=True)
+                except Exception as exc:
+                    raise ValueError("The local voice model is missing. Set up narration before singing lyrics.") from exc
+            else:
+                print("Preparing the local model. The first download is about 2.5 GB.")
+                folder=snapshot_download(**opts)
             marker.write_text(str(folder))
         os.environ["HF_HUB_OFFLINE"]="1"
         os.environ["TRANSFORMERS_OFFLINE"]="1"

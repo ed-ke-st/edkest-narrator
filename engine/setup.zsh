@@ -11,7 +11,7 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
   echo "Use an M-series Mac in native arm64 mode."
   exit 1
 fi
-if [[ -x "$runtime/bin/python" ]] && cmp -s requirements.txt "$runtime/.ready" && "$runtime/bin/python" -B -c 'from mlx_audio.tts.utils import load_model; import imageio_ffmpeg, numpy'; then
+if [[ -x "$runtime/bin/python" ]] && cmp -s requirements.txt "$runtime/.ready" && "$runtime/bin/python" -B -c 'from mlx_audio.tts.utils import load_model; import imageio_ffmpeg, numpy, pyphen'; then
   exit 0
 fi
 if command -v uv >/dev/null; then
@@ -31,8 +31,9 @@ else
     exit 1
   fi
   # Older bundled pip versions can reject dependency extra markers such as "music".
-  "$runtime/bin/python" -m pip install --upgrade pip
-  "$runtime/bin/python" -m pip install -r requirements.txt
+  "$runtime/bin/python" -c 'import pip; exit(0 if int(pip.__version__.split(".")[0]) >= 25 else 1)' || \
+    "$runtime/bin/python" -m pip install --no-input "pip==26.3.1"
+  "$runtime/bin/python" -m pip install --no-input --upgrade-strategy only-if-needed -r requirements.txt
 fi
-"$runtime/bin/python" -B -c 'from mlx_audio.tts.utils import load_model; import imageio_ffmpeg, numpy'
+"$runtime/bin/python" -B -c 'from mlx_audio.tts.utils import load_model; import imageio_ffmpeg, numpy, pyphen'
 cp requirements.txt "$runtime/.ready"

@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Karaoke Recorder</title>
+<meta name="claude:search" content="A phone karaoke recorder for collecting sung syllables and a short reading. It plays each note, checks the pitch, keeps good takes and saves them as one WAV file for the Narrator desktop app.">
+<style>
+:root{--paper:#fdfdf9;--sand:#f4f2eb;--ink:#22211e;--soft:#6b6a65;--rule:#dedfd8;--accent:#c84b20;--field:#fff}
+@media (prefers-color-scheme:dark){:root{--paper:#1b1a18;--sand:#26251f;--ink:#f1efe8;--soft:#a5a39b;--rule:#3b3a33;--accent:#e8693a;--field:#2e2d27}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+main{max-width:520px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+h1{font-size:22px;margin:0}
+p{margin:0;color:var(--soft);font-size:14px}
+label{font-size:14px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+select,textarea,button{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--rule);border-radius:10px;padding:10px 12px}
+textarea{width:100%;min-height:96px;resize:vertical}
+button{font-weight:600;min-height:48px}
+button.main{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.45}
+.row{display:flex;gap:10px}.row>*{flex:1}
+.card{background:var(--sand);border:1px solid var(--rule);border-radius:14px;padding:18px 14px;text-align:center}
+#hold{font-size:46px;font-weight:700;white-space:nowrap;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--soft) var(--p,0%));-webkit-background-clip:text;background-clip:text;color:transparent;display:inline-block;max-width:100%;overflow:hidden}
+#meter{position:relative;height:24px;margin:8px 20px}
+#meter::before{content:"";position:absolute;left:0;right:0;top:10px;height:4px;border-radius:2px;background:var(--rule)}
+#meter::after{content:"";position:absolute;left:50%;top:2px;width:2px;height:20px;background:var(--soft)}
+#dot{position:absolute;top:4px;width:16px;height:16px;border-radius:8px;background:var(--ink);margin-left:-8px;z-index:1}
+summary{cursor:pointer;font-weight:600;font-size:14px;padding:10px 0}
+details[open]{display:flex;flex-direction:column;gap:12px}
+#chips{display:flex;flex-wrap:wrap;gap:6px}
+#chips span{font-size:13px;padding:3px 9px;border-radius:99px;background:var(--sand);color:var(--soft)}
+#chips span.done{background:var(--accent);color:#fff}
+#chips span.now{outline:2px solid var(--ink)}
+#status{min-height:22px;font-weight:600;color:var(--ink)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Karaoke Recorder</h1>
+<p>Listen to the note, sing it, and close takes are kept. Use a quiet room. Wired headphones sound best.</p>
+<label>Set <select id="pack"></select></label>
+<textarea id="own" hidden placeholder="Type syllables separated by spaces, such as: shine ing bright"></textarea>
+<div class="card">
+<p id="count"></p>
+<div id="hold">d — ohhh</div>
+<p id="hint"></p>
+<div id="meter"><div id="dot" hidden></div></div>
+<div id="status" role="status">Press Start.</div>
+</div>
+<div class="row"><button class="main" id="start">Start</button><button id="skip">Skip</button></div>
+<div id="chips"></div>
+<details><summary>Settings: octave, pass mark, headphones</summary>
+<div class="row">
+<label>Octave <select id="octave"><option value="-12">Lower</option><option value="0" selected>Middle</option><option value="12">Higher</option></select></label>
+<label>Pass <select id="pass"><option value="100">Relaxed</option><option value="60" selected>Normal</option><option value="35">Strict</option></select></label>
+</div>
+<label><span>I'm wearing headphones: keep the tone on while I sing</span><input type="checkbox" id="phones"></label>
+</details>
+<h1>Reading</h1>
+<p>Read one of these aloud in your normal voice. It gives the singer more sounds to learn from.</p>
+<select id="sentence"></select>
+<textarea id="text"></textarea>
+<button id="read">Record reading</button>
+<h1>Save</h1>
+<p id="summary"></p>
+<button class="main" id="save" disabled>Save recording</button>
+<button id="clear">Delete all takes</button>
+<p>In the desktop app, open Guided, choose Karaoke, then Import from phone. Pick the saved zip file.</p>
+</main>
+<script>
+// ---- pitch checking (same rules as the desktop app) ----
+function framePitch(x, rate) {
+  const minLag = Math.max(2, Math.floor(rate / 1000)), maxLag = Math.floor(rate / 70), win = x.length - maxLag
+  if (win <= maxLag / 2) return null
+  const diff = new Float64Array(maxLag + 1).fill(1)
+  let running = 0
+  for (let lag = 1; lag <= maxLag; lag++) {
+    let sum = 0
+    for (let i = 0; i < win; i++) { const d = x[i] - x[i + lag]; sum += d * d }
+    running += sum
+    diff[lag] = running > 0 ? sum * lag / running : 1
+  }
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    if (diff[lag] >= 0.15) continue
+    while (lag + 1 <= maxLag && diff[lag + 1] < diff[lag]) lag++
+    let exact = lag
+    if (lag > 1 && lag < maxLag) {
+      const a = diff[lag - 1], b = diff[lag], c = diff[lag + 1], curve = a - 2 * b + c
+      if (curve > 0) exact += 0.5 * (a - c) / curve
+    }
+    return rate / exact
+  }
+  return null
+}
+function halved(s, rate) {
+  if (rate < 32000) return [s, rate]
+  const out = new Float32Array(s.length >> 1)
+  for (let i = 0; i < out.length; i++) out[i] = (s[2 * i] + s[2 * i + 1]) / 2
+  return [out, rate / 2]
+}
+const toMidi = hz => 69 + 12 * Math.log2(hz / 440)
+const power = f => f.reduce((a, v) => a + v * v, 0) / f.length
+function pitchOffset(midi, target) { let d = (midi - target) % 12; if (d >= 6) d -= 12; else if (d < -6) d += 12; return d }
+function gradeTake(samples, rate, target, tolerance) {
+  if (samples.some(v => Math.abs(v) >= 0.99)) return { passed: false, message: "Too loud. Move the phone a little further away." }
+  const [audio, r] = halved(samples, rate), size = Math.floor(r * 0.045), hop = Math.floor(r * 0.02), pitches = []
+  let heard = false
+  for (let at = 0; at + size <= audio.length; at += hop) {
+    const frame = audio.subarray(at, at + size)
+    if (power(frame) > 0.0001) { heard = true; const hz = framePitch(frame, r); if (hz) pitches.push(toMidi(hz)) }
+  }
+  if (!heard) return { passed: false, silent: true, message: "I couldn't hear you. Sing a bit louder." }
+  if (pitches.length * 0.02 < 0.6) return { passed: false, message: "Hold the vowel longer and more clearly." }
+  const edge = pitches.length >> 3, held = pitches.slice(edge, pitches.length - edge)
+  const sorted = a => a.slice().sort((x, y) => x - y), middleOf = a => sorted(a)[a.length >> 1]
+  const anchor = Math.round(middleOf(held)), folded = held.map(p => pitchOffset(p, anchor)), middle = middleOf(folded)
+  const wobble = middleOf(folded.map(p => Math.abs(p - middle))) * 100
+  const midi = anchor + middle
+  if (target != null) {
+    const cents = pitchOffset(midi, target) * 100
+    if (Math.abs(cents) > tolerance) return { passed: false, cents, midi, message: cents < 0 ? "A little low. Aim higher." : "A little high. Aim lower." }
+  }
+  if (wobble > Math.max(tolerance, 50)) return { passed: false, midi, message: "Keep the note steadier." }
+  return { passed: true, midi, message: "Got it!" }
+}
+// ---- file format: mono 16-bit WAV with an "edks" chunk listing the takes, inside a plain zip ----
+function buildWav(takes, rate) {
+  const gap = Math.round(rate * 0.3), segments = []
+  let total = 0
+  for (const t of takes) { segments.push({ lyric: t.lyric, kind: t.kind, text: t.text, start: total, end: total + t.pcm.length }); total += t.pcm.length + gap }
+  const json = new TextEncoder().encode(JSON.stringify({ version: 1, segments }))
+  const padded = json.length + (json.length & 1)
+  const out = new Uint8Array(44 + total * 2 + 8 + padded), v = new DataView(out.buffer)
+  const tag = (at, s) => { for (let i = 0; i < s.length; i++) out[at + i] = s.charCodeAt(i) }
+  tag(0, "RIFF"); v.setUint32(4, out.length - 8, true); tag(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true)
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); tag(36, "data"); v.setUint32(40, total * 2, true)
+  let at = 44
+  for (const t of takes) { for (const s of t.pcm) { v.setInt16(at, s, true); at += 2 } at += gap * 2 }
+  tag(at, "edks"); v.setUint32(at + 4, json.length, true); out.set(json, at + 8)
+  return out
+}
+function zipOne(name, data) {
+  const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0 })
+  let crc = 0xffffffff
+  for (const b of data) crc = table[(crc ^ b) & 255] ^ (crc >>> 8)
+  crc = (crc ^ 0xffffffff) >>> 0
+  const file = new TextEncoder().encode(name), n = file.length
+  const out = new Uint8Array(30 + n + data.length + 46 + n + 22), v = new DataView(out.buffer)
+  const common = at => { v.setUint16(at, 20, true); v.setUint32(at + 10, crc, true); v.setUint32(at + 14, data.length, true); v.setUint32(at + 18, data.length, true); v.setUint16(at + 22, n, true) }
+  v.setUint32(0, 0x04034b50, true); common(4); out.set(file, 30); out.set(data, 30 + n)
+  const dir = 30 + n + data.length
+  v.setUint32(dir, 0x02014b50, true); v.setUint16(dir + 4, 20, true); common(dir + 6); out.set(file, dir + 46)
+  const end = dir + 46 + n
+  v.setUint32(end, 0x06054b50, true); v.setUint16(end + 8, 1, true); v.setUint16(end + 10, 1, true); v.setUint32(end + 12, 46 + n, true); v.setUint32(end + 16, dir, true)
+  return out
+}
+// ---- packs ----
+const words = s => [...new Set(s.trim().split(/\s+/).filter(Boolean))]
+const PACKS = {
+  solfege: { name: "Solfege (do–ti)", items: [["do", 60, "d — ohhh"], ["re", 62, "r — ehhh"], ["mi", 64, "m — eeee"], ["fa", 65, "f — ahhh"], ["so", 67, "s — ohhh"], ["la", 69, "l — ahhh"], ["ti", 71, "t — eeee"]] },
+  essentials: { name: "Common English syllables", words: "the a I you me my we be so no go oh yeah love to and in it is on of up all your for that this can will now down one way day night time heart know see just like don't light new here there ev ry ing er ly na la da ba ma ha wa ya" },
+  russian: { name: "Common Russian syllables", words: "я ты мы он не на но да до по то те ме ня бе ве ла ли лю ра ре ро ка ко ни ой ай ей ё ю" },
+  vowels: { name: "Vowels", words: "ah eh ee oh oo mm" },
+  own: { name: "My own list", words: "" }
+}
+function hold(word) {
+  const at = [...word].findIndex(c => "aeiouyаеиоуыэюяё".includes(c.toLowerCase()))
+  if (at < 0) return word + word.slice(-1).repeat(2)
+  return word.slice(0, at) + word[at].repeat(4) + word.slice(at + 1)
+}
+const SENTENCES = [
+  ["English, all sounds", "The beautiful voice of a young boy rose through the cold evening air, and she thought we should measure each joyful phrase. Bring your thick yellow scarf, choose five fresh oranges, and sing how far the river goes."],
+  ["Russian, all sounds", "Широкая южная ночь окутала город, и мы тихо пели о счастье, весне и любви. Жёлтые фонари цветут вдоль реки, а мальчик играет на флейте и ждёт друзей."],
+  ["My own words", ""]
+]
+// ---- app ----
+if (typeof document !== "undefined") {
+  const $ = id => document.getElementById(id), sleep = ms => new Promise(r => setTimeout(r, ms))
+  let takes = [], items = [], index = 0, running = false, reading = false, token = 0, ac = null, stream = null, node = null, chunks = [], database = null
+  const RATE = () => ac.sampleRate
+  const key = (lyric) => lyric.toLowerCase()
+  const done = item => takes.some(t => t.kind !== "reading" && key(t.lyric) === key(item.lyric))
+
+  // Takes survive a reload (allowing the microphone can reload the page).
+  const openDB = () => new Promise(res => { try { const q = indexedDB.open("karaoke", 1); q.onupgradeneeded = () => q.result.createObjectStore("s"); q.onsuccess = () => res(q.result); q.onerror = () => res(null) } catch { res(null) } })
+  const persist = () => { try { database?.transaction("s", "readwrite").objectStore("s").put(takes, "takes") } catch {} }
+  const restore = async () => { database = await openDB(); if (!database) return; await new Promise(res => { const q = database.transaction("s").objectStore("s").get("takes"); q.onsuccess = () => { if (q.result && !takes.length) takes = q.result; res() }; q.onerror = () => res() }); show() }
+
+  function load() {
+    const id = $("pack").value, pack = PACKS[id]
+    $("own").hidden = id !== "own"
+    items = pack.items
+      ? pack.items.map(([lyric, midi, sound]) => ({ lyric, midi, sound }))
+      : words(id === "own" ? $("own").value : pack.words).map(w => ({ lyric: w, midi: id === "vowels" ? null : 60, sound: hold(w) }))
+    index = Math.max(0, items.findIndex(i => !done(i)))
+    show()
+  }
+  function show() {
+    const item = items[index]
+    $("hold").textContent = item ? item.sound : "—"
+    $("hold").style.setProperty("--p", "0%")
+    $("count").textContent = item ? `${index + 1} of ${items.length}` : ""
+    const midi = item?.midi == null ? null : item.midi + Number($("octave").value)
+    const names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+    $("hint").textContent = item ? `“${item.lyric}”` + (midi == null ? "" : ` on ${names[midi % 12]}${Math.floor(midi / 12) - 1}`) : ""
+    $("chips").replaceChildren(...items.map((it, i) => { const s = document.createElement("span"); s.textContent = it.lyric; s.className = (done(it) ? "done " : "") + (i === index ? "now" : ""); s.onclick = () => { if (!running) { index = i; show() } }; return s }))
+    const count = takes.filter(t => t.kind !== "reading").length, read = takes.some(t => t.kind === "reading")
+    $("summary").textContent = `${count} syllable${count === 1 ? "" : "s"} kept` + (read ? " and one reading." : ". No reading yet.")
+    $("save").disabled = !takes.length || running || reading
+    $("start").textContent = running ? "Stop" : "Start"
+    $("start").disabled = reading || !items.length
+    $("read").disabled = running
+    for (const id of ["pack", "octave", "pass", "clear", "skip", "own"]) $(id).disabled = running || reading
+  }
+  const say = text => $("status").textContent = text
+
+  async function openMic() {
+    if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)()
+    await ac.resume()
+    if (!stream || !stream.active) stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+  }
+  function record() {
+    chunks = []
+    const source = ac.createMediaStreamSource(stream), mute = ac.createGain()
+    mute.gain.value = 0
+    node = ac.createScriptProcessor(2048, 1, 1)
+    node.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))
+    source.connect(node); node.connect(mute); mute.connect(ac.destination)
+    return () => {
+      source.disconnect(); node.disconnect(); node.onaudioprocess = null
+      const out = new Float32Array(chunks.reduce((a, c) => a + c.length, 0))
+      chunks.reduce((at, c) => (out.set(c, at), at + c.length), 0)
+      return out
+    }
+  }
+  function closeMic() { stream?.getTracks().forEach(t => t.stop()); stream = null }
+  function tone(midi, seconds) {
+    const gain = ac.createGain(), now = ac.currentTime
+    gain.gain.setValueAtTime(0, now); gain.gain.linearRampToValueAtTime(0.25, now + 0.03)
+    gain.gain.setValueAtTime(0.25, now + seconds - 0.05); gain.gain.linearRampToValueAtTime(0, now + seconds)
+    gain.connect(ac.destination)
+    for (const [mult, level] of [[1, 1], [2, 0.22]]) { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 440 * 2 ** ((midi - 69) / 12) * mult; g.gain.value = level; o.connect(g); g.connect(gain); o.start(now); o.stop(now + seconds) }
+  }
+  const pcm16 = s => Int16Array.from(s, v => Math.max(-1, Math.min(1, v)) * 32767)
+  function micProblem(error) {
+    closeMic()
+    say(error?.name === "NotAllowedError" ? "No microphone access. Open this page in Safari or Chrome, not inside the Claude app, and allow the microphone." : "Couldn't use the microphone.")
+  }
+
+  async function run() {
+    const mine = ++token
+    const stopped = () => mine !== token
+    try { await openMic() } catch (e) { return micProblem(e) }
+    running = true
+    let misses = 0, silent = 0
+    const skipped = new Set()
+    try { await navigator.wakeLock?.request("screen") } catch {}
+    while (!stopped()) {
+      if (done(items[index]) || skipped.has(index)) {
+        const next = items.findIndex((it, i) => !done(it) && !skipped.has(i))
+        if (next < 0) { say("All done. Save your recording below."); break }
+        index = next
+      }
+      show()
+      const item = items[index], midi = item.midi == null ? null : item.midi + Number($("octave").value)
+      $("dot").hidden = true
+      say("Listen…")
+      if (midi != null) tone(midi, 0.9)
+      await sleep(1200); if (stopped()) break
+      say("Sing and hold it")
+      const finish = record()
+      if (midi != null && $("phones").checked) tone(midi, 2.4)
+      const began = performance.now()
+      while (performance.now() - began < 2500 && !stopped()) {
+        await sleep(90); if (stopped()) break
+        $("hold").style.setProperty("--p", Math.min(100, (performance.now() - began) / 25) + "%")
+        if (midi != null && chunks.length > 1) {
+          const [a, r] = halved(Float32Array.from([...chunks.at(-2), ...chunks.at(-1)]), RATE())
+          const hz = power(a) > 0.0001 ? framePitch(a.subarray(Math.max(0, a.length - Math.floor(r * 0.045))), r) : null
+          $("dot").hidden = !hz
+          if (hz) { const off = pitchOffset(toMidi(hz), midi); $("dot").style.left = 50 + Math.max(-2, Math.min(2, off)) * 25 + "%" }
+        }
+      }
+      const samples = finish(); if (stopped()) break
+      const grade = gradeTake(samples, RATE(), midi, Number($("pass").value))
+      say(grade.message)
+      silent = grade.silent ? silent + 1 : 0
+      if (grade.passed) {
+        takes.push({ lyric: item.lyric, kind: $("pack").value === "vowels" ? "vowel" : "syllable", pcm: pcm16(samples), rate: RATE() })
+        persist(); show(); misses = 0
+      } else if (++misses >= 4) { skipped.add(index); misses = 0 }
+      await sleep(grade.passed ? 700 : 1500)
+      if (silent >= 3) { say("Paused because I couldn't hear anything. Check the microphone."); break }
+    }
+    if (!stopped()) { running = false; closeMic(); show() }
+  }
+  function stop() { token++; running = false; closeMic(); $("dot").hidden = true; say("Stopped."); show() }
+
+  let finishReading = null, readTimer = null
+  async function toggleReading() {
+    if (finishReading) {
+      clearTimeout(readTimer)
+      const samples = finishReading(); finishReading = null; reading = false; closeMic()
+      $("read").textContent = "Record reading"
+      if (samples.length < RATE() * 3) say("That was too short. Read at least a full sentence.")
+      else if (!samples.some(v => Math.abs(v) > 0.02)) say("I couldn't hear that reading.")
+      else {
+        takes = takes.filter(t => t.kind !== "reading")
+        takes.push({ lyric: "reading", kind: "reading", text: $("text").value.trim(), pcm: pcm16(samples), rate: RATE() })
+        persist(); say("Reading kept.")
+      }
+      return show()
+    }
+    if (!$("text").value.trim()) return say("Type the words you're going to read first.")
+    try { await openMic() } catch (e) { return micProblem(e) }
+    finishReading = record(); reading = true
+    readTimer = setTimeout(toggleReading, 30000)
+    $("read").textContent = "Stop reading"; say("Recording. Read it now."); show()
+  }
+
+  async function save() {
+    const rate = takes[0].rate, usable = takes.filter(t => t.rate === rate)
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")
+    const data = new Blob([zipOne(`karaoke-${stamp}.wav`, buildWav(usable, rate))]), filename = `karaoke-${stamp}.zip`
+    try {
+      const downloads = await window.claude?.use?.("downloads")
+      if (downloads) await downloads.save({ filename, data })
+      else if (window.claude) throw new Error("no downloads")
+      else { const a = document.createElement("a"); a.href = URL.createObjectURL(data); a.download = filename; a.click() }
+      say("Saved. Send the file to your Mac.")
+    } catch (e) { say(e?.code === "declined" ? "Not saved." : "Couldn't save here. Open this page in Safari or Chrome.") }
+  }
+
+  for (const [id, pack] of Object.entries(PACKS)) $("pack").add(new Option(pack.name, id))
+  SENTENCES.forEach(([name], i) => $("sentence").add(new Option(name, i)))
+  $("text").value = SENTENCES[0][1]
+  $("sentence").onchange = () => $("text").value = SENTENCES[$("sentence").value][1]
+  $("pack").onchange = load; $("own").oninput = load; $("octave").onchange = show
+  $("start").onclick = () => running ? stop() : run()
+  $("skip").onclick = () => { if (items.length) { index = (index + 1) % items.length; show() } }
+  $("read").onclick = toggleReading
+  $("save").onclick = save
+  let armed = null
+  $("clear").onclick = () => {
+    if (!armed) { $("clear").textContent = "Tap again to delete"; armed = setTimeout(() => { armed = null; $("clear").textContent = "Delete all takes" }, 3000); return }
+    clearTimeout(armed); armed = null; $("clear").textContent = "Delete all takes"; takes = []; persist(); load()
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden && running) stop() })
+  load(); restore().then(load)
+}
+if (typeof module !== "undefined") module.exports = { gradeTake, buildWav, zipOne, hold }
+</script>
+</body>
+</html>
