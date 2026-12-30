@@ -1,0 +1,20 @@
+#!/bin/zsh
+# Local rule: run the Mac checks before pushing anything that goes into the Mac app.
+# Hosted Mac runners are manual only, so this is where native changes get built.
+paths=(native engine tests/NativeSmoke.swift tools/native-check.zsh)
+needed=0
+while read -r ref local_sha remote_ref remote_sha; do
+  [[ $local_sha == 0000000000000000000000000000000000000000 ]] && continue # branch deletion
+  base=$remote_sha
+  git cat-file -e "$base^{commit}" 2>/dev/null || base=$(git merge-base origin/main $local_sha)
+  git diff --quiet $base $local_sha -- $paths && continue
+  needed=1
+  # The check builds the files on disk, so they must match what is being pushed.
+  if [[ $local_sha != $(git rev-parse HEAD) ]] || [[ -n $(git status --porcelain -- $paths) ]]; then
+    print -u2 "pre-push: check out the branch you are pushing and commit or set aside changes under: $paths"
+    exit 1
+  fi
+done
+(( needed )) || exit 0
+print -u2 "pre-push: Mac app files changed, running tools/native-check.zsh"
+cd "$(git rev-parse --show-toplevel)" && zsh tools/native-check.zsh >&2 || { print -u2 "pre-push: native check failed, nothing was pushed"; exit 1; }
