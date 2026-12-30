@@ -143,10 +143,10 @@ struct Wave: View {
     var body: some View {
         Canvas { context, size in
             guard !levels.isEmpty else { return }
-            let step = size.width / Double(levels.count)
+            let step: CGFloat = size.width / CGFloat(levels.count)
             for (i, level) in levels.enumerated() {
-                let height = max(2, min(1, level * 1.6) * size.height)
-                let bar = CGRect(x: Double(i) * step, y: (size.height - height) / 2, width: max(1, step * 0.5), height: height)
+                let height: CGFloat = max(2, CGFloat(min(1, level * 1.6)) * size.height)
+                let bar = CGRect(x: CGFloat(i) * step, y: (size.height - height) / 2, width: max(1, step * 0.5), height: height)
                 context.fill(Path(roundedRect: bar, cornerRadius: 1), with: .color(.accent))
             }
         }

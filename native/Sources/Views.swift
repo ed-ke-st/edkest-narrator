@@ -220,21 +220,27 @@ struct HeaderBar: ToolbarContent {
     @ObservedObject var store: Store
     @Binding var mode: AppMode
     var body: some ToolbarContent {
+        // The check on the compiler keeps the macOS 26 call out of builds against older SDKs.
+#if compiler(>=6.2)
         if #available(macOS 26, *) {
             ToolbarItem(placement: .navigation) { brand }.sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .principal) {
-                Segments(items: [(.narration, "Narration"), (.singing, "Singing")], selection: $mode)
-                    .frame(width: 220)
-            }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .principal) { switcher }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .primaryAction) { actions }.sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: .navigation) { brand }
-            ToolbarItem(placement: .principal) {
-                Segments(items: [(.narration, "Narration"), (.singing, "Singing")], selection: $mode)
-                    .frame(width: 220)
-            }
-            ToolbarItem(placement: .primaryAction) { actions }
+            plainItems
         }
+#else
+        plainItems
+#endif
+    }
+    @ToolbarContentBuilder private var plainItems: some ToolbarContent {
+        ToolbarItem(placement: .navigation) { brand }
+        ToolbarItem(placement: .principal) { switcher }
+        ToolbarItem(placement: .primaryAction) { actions }
+    }
+    private var switcher: some View {
+        Segments(items: [(.narration, "Narration"), (.singing, "Singing")], selection: $mode)
+            .frame(width: 220)
     }
     private var brand: some View {
         HStack(spacing: 9) {

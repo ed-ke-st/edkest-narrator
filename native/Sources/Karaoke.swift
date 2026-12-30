@@ -37,7 +37,11 @@ func framePitch(_ frame: [Float], rate: Double) -> Double? {
 
 private func halved(_ samples: [Float], _ rate: Double) -> ([Float], Double) {
     guard rate >= 32000 else { return (samples, rate) }
-    return ((0..<(samples.count / 2)).map { (samples[$0 * 2] + samples[$0 * 2 + 1]) / 2 }, rate / 2)
+    let pairs: [Float] = (0..<(samples.count / 2)).map { (i: Int) -> Float in
+        let sum: Float = samples[i * 2] + samples[i * 2 + 1]
+        return sum / 2
+    }
+    return (pairs, rate / 2)
 }
 
 /// The pitch being sung right now, as a fractional MIDI note.
