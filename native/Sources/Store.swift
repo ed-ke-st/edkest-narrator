@@ -1459,6 +1459,20 @@ final class Store: ObservableObject {
             problem = "Enter lyrics first, one line per phrase."
             return
         }
+        let notes = song.phrases.flatMap(\.notes)
+        let hasMelody = song.keyName != nil || notes.count > 1 || notes.contains {
+            $0.userEdited == true || !$0.lyric.isEmpty || $0.midi != 60 || $0.beat != 0 || $0.beats != 1
+        }
+        if hasMelody && !tryAnother && keyOverride == "" && chordsOverride == "" {
+            let alert = NSAlert()
+            alert.messageText = "Replace the current melody?"
+            alert.informativeText = "Create melody will generate new notes from the backing and lyrics. Choose Cancel to keep your current notes and timing."
+            let replace = alert.addButton(withTitle: "Replace melody")
+            replace.keyEquivalent = ""
+            let cancel = alert.addButton(withTitle: "Cancel")
+            cancel.keyEquivalent = "\r"
+            guard alert.runModal() == .alertFirstButtonReturn, currentSong == song else { return }
+        }
         let variation = tryAnother ? ((song.melodyVariation ?? 0) + 1) : (song.melodyVariation ?? 0)
         var req: [String: Any] = [
             "backing": backing.path,
