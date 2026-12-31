@@ -1,0 +1,65 @@
+name: Bug report
+description: Something in EdKest Narrator or EdKest Studio isn't working
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Please don't attach recordings.** Issues are public, and a voice sample can be used to clone that voice.
+
+        Leave out voice samples, exported audio, private scripts, project files and unedited logs. Describe what you heard instead. Check screenshots for script text, names and folder paths before adding them.
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which app?
+      options:
+        - EdKest Narrator (SwiftUI)
+        - EdKest Studio (Electron)
+        - Command line
+        - Installing or building
+        - Phone recorder page
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What went wrong?
+      description: Say what you expected and what happened instead. For a sound problem, describe it in words, such as "a gasp before the second sentence".
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: If the text matters, use a made-up line that shows the same problem.
+      placeholder: |
+        1. Open a project with two chapters
+        2. Choose Generate
+        3. Press Stop
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS version
+      placeholder: MacBook Air M2, macOS 15.5
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Source version
+      description: The commit from `git rev-parse --short HEAD`, or the date you downloaded the source.
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message
+      description: Paste only the lines about the problem. Remove script text, names and folder paths first.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you post
+      options:
+        - label: This report has no recordings, exported audio, private scripts or personal details.
+          required: true

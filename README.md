@@ -28,7 +28,7 @@ This is early software, shared while it still has rough edges. Expect bugs.
 - **Not built yet:** fitting hummed lyrics line by line, taking a melody from a song that already has vocals, and a stronger pitch tracker for noisy guides.
 - **No ready-made download.** You build the apps from source.
 
-See the [open issues](https://github.com/ed-ke-st/edkest-narrator/issues) and the [release checklist](docs/release.md). Bug reports are welcome. Please leave recordings and private scripts out of them.
+See the [open issues](https://github.com/ed-ke-st/edkest-narrator/issues) and the [release checklist](docs/release.md). [Bug reports](https://github.com/ed-ke-st/edkest-narrator/issues/new?template=bug_report.yml) are welcome. Please leave recordings and private scripts out of them.
 
 ## Choose an app
 
@@ -107,7 +107,7 @@ Older project folders are left untouched. Reimport your voice and chapter files 
 
 ## Development
 
-For the optional VS Code workflow, read [Start here](START-HERE.md). The assistant tools are separate from the apps.
+For the optional VS Code workflow, read [Start here](docs/team/START-HERE.md). The assistant tools are separate from the apps.
 
 [Shared engine and worker protocols](docs/engine.md) · [Release checks](docs/release.md) · [Third-party components](THIRD_PARTY.md)
 
