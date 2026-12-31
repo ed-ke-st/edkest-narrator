@@ -24,7 +24,7 @@ struct NarratorApp: App {
                 Button("New Chapter") { store.addChapter() }.keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Import Text…") { store.importText() }.keyboardShortcut("o")
                 Divider()
-                Button("Record Voice Sample…") { store.sheet = .record }.keyboardShortcut("r")
+                Button("Record Voice Sample…") { store.sheet = .record }.keyboardShortcut("r").disabled(!store.ready)
             }
         }
     }
