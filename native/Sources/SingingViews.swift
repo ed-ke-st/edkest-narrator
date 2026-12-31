@@ -2001,6 +2001,9 @@ private struct MelodyRoll: View {
                     .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Color.soft)
                     .frame(minWidth: 46, alignment: .leading)
 
+                Text(song.beatGrid == nil ? "Fixed BPM" : "Tracked beats")
+                    .font(.caption).foregroundStyle(Color.soft).fixedSize()
+                    .help(song.beatGrid == nil ? "Use Update tempo to track the backing." : "Beat lines follow the detected timing.")
                 Text("⌘-click to select · Drag to move · Edge resizes")
                     .font(.caption).foregroundStyle(Color.soft).lineLimit(1)
                 Spacer(minLength: 4)

@@ -1277,6 +1277,8 @@ function drawRoll(){
   const lastEnd=notes.reduce((m,n)=>Math.max(m,n.beat+n.beats),0)
   const maxTime=Math.max(seconds,(s.offset||0)+beatSeconds(s,lastEnd)+0.5)
   const width=Math.min(100000,Math.max(512,seconds*scale,origin+beatSeconds(s,lastEnd+1)*scale))
+  $('gridMode').textContent=s.beatGrid?.length?'Tracked beats':'Fixed BPM'
+  $('gridMode').title=s.beatGrid?.length?'Beat lines follow the detected timing.':'Use Update tempo to track the backing.'
   roll.replaceChildren()
   for(const [start,end] of s.instrumentals||[]){
     const a=Math.max(0,start-trim),b=Math.min(seconds,end-trim)
@@ -3109,6 +3111,8 @@ async function importPhoneFile(file){
   if(creatingNew&&!newName){
     $('guidedError').textContent='Enter a name for the new singer.';$('guidedError').hidden=false;return
   }
+  const destination=creatingNew?'new singer “'+newName+'”':sel?'“'+$('guidedSinger').selectedOptions[0].textContent+'”':'Unassigned'
+  if(!confirm('Import this recording into '+destination+'?\nCancel to choose another singer.'))return
   const mine=++phoneImportToken
   const cancelled=()=>mine!==phoneImportToken||!$('guidedDialog').open
   phoneImporting=true

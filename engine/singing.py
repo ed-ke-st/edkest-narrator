@@ -777,6 +777,26 @@ def _lookup_clip(clips, lyric):
     return None
 
 
+def refine_attacks(audio, grid, period):
+    """Align isolated attacks without pulling the grid toward unrelated notes."""
+    refined = grid.copy()
+    radius = round(min(.08, period / 6) * n.RATE)
+    for i, beat in enumerate(grid):
+        center = round(beat * n.RATE)
+        start = max(0, center - radius)
+        window = np.abs(audio[start:center + radius])
+        peak = window.max(initial=0)
+        if peak < .001:
+            continue
+        hits = np.flatnonzero(window > peak * .1)
+        if hits[-1] - hits[0] < .04 * n.RATE and hits[0] > 0:
+            refined[i] = (start + hits[0]) / n.RATE
+    # Keep the smooth phase estimate for dense or irregular material.
+    if np.count_nonzero(refined != grid) < .8 * len(grid):
+        return grid
+    return refined if np.all(np.diff(refined) > 0) else grid
+
+
 def backing_grid(audio):
     """Estimate a dominant pulse, then track slow phase drift in overlapping windows."""
     hop = n.RATE // 100
@@ -815,7 +835,8 @@ def backing_grid(audio):
     shifts -= np.floor(shifts[0])
     ticks = np.arange(0, len(audio)/n.RATE, period)
     grid = ticks + period * np.interp(ticks, centers[valid], shifts)
-    return bpm, grid[grid <= len(audio)/n.RATE]
+    grid = grid[grid <= len(audio)/n.RATE]
+    return bpm, refine_attacks(audio, grid, period)
 
 
 def suggest_instrumentals(audio, grid):
