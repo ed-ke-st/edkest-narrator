@@ -1,4 +1,6 @@
 """EdKest Narrator • private, resumable author readings for Apple silicon."""
+from collections import Counter
+from difflib import SequenceMatcher
 from pathlib import Path
 import hashlib, inspect, os, re, shutil, subprocess, wave
 import numpy as np
@@ -20,39 +22,152 @@ def clean(s):
 
 def rebase_assignments(before, after, assignments):
     """Keep the speaker on a rewritten line and follow unchanged lines past insertions."""
+    return rebase_voices(before, after, assignments)[0]
+
+def align_lines(old, new):
+    """Pair identical lines in order. Also report every pairing that would fit equally well."""
+    start, end_old, end_new = 0, len(old), len(new)
+    while start < min(end_old, end_new) and old[start] == new[start]:
+        start += 1
+    while end_old > start and end_new > start and old[end_old-1] == new[end_new-1]:
+        end_old -= 1
+        end_new -= 1
+    # A repeated line beside the edit could be the one that moved, so compare it too.
+    window = set(old[start:end_old] + new[start:end_new])
+    while start and window and old[start-1] in window:
+        start -= 1
+    while end_old < len(old) and window and old[end_old] in window:
+        end_old += 1
+        end_new += 1
+    pairs = {j: j for j in range(start)}
+    pairs.update((end_new+k, end_old+k) for k in range(len(old)-end_old))
+    options = {j: {i} for j, i in pairs.items()}
+    a, b = old[start:end_old], new[start:end_new]
+    if len(a)*len(b) > 4_000_000:
+        # Too large to compare every pairing. Treat repeated lines as unsure.
+        for i, j, size in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+            pairs.update((start+j+k, start+i+k) for k in range(size))
+        places = {}
+        for i, text in enumerate(a, start):
+            places.setdefault(text, set()).add(i)
+        repeated = {text for text, count in Counter(b).items() if count > 1}
+        for j, text in enumerate(b, start):
+            if text in places:
+                unsure = len(places[text]) > 1 or text in repeated
+                options[j] = places[text] | {None} if unsure else {pairs.get(j)}
+        return pairs, options
+
+    codes = {}
+    x = np.array([codes.setdefault(t, len(codes)) for t in a], dtype=np.int64)
+    y = np.array([codes.setdefault(t, len(codes)) for t in b], dtype=np.int64)
+
+    def table(x, y):
+        best = np.zeros((len(x)+1, len(y)+1), dtype=np.int32)
+        for i in range(len(x)):
+            row = np.maximum(best[i, 1:], best[i, :-1] + (y == x[i]))
+            best[i+1, 1:] = np.maximum.accumulate(row)
+        return best
+
+    before = table(x, y)
+    after = table(x[::-1], y[::-1])[::-1, ::-1]
+    total = before[-1, -1]
+    for j in range(len(b)):
+        fits = (x == y[j]) & (before[:-1, j] + 1 + after[1:, j+1] == total)
+        options[start+j] = {start+int(i) for i in np.flatnonzero(fits)}
+        if (before[:, j] + after[:, j+1] == total).any():
+            options[start+j].add(None)
+    i = j = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j] and after[i, j] == 1 + after[i+1, j+1]:
+            pairs[start+j] = start+i
+            i, j = i+1, j+1
+        elif after[i, j+1] == after[i, j]:
+            j += 1
+        else:
+            i += 1
+    return pairs, options
+
+def rebase_voices(before, after, assignments, review=()):
+    """Carry speakers through an edit. Returns the rules and the passages whose speaker is a guess.
+
+    A line keeps its speaker when it is unchanged, moved, rewritten one for one or split.
+    When repeated or merged lines leave more than one answer, the likeliest speaker stays
+    and the passage is listed for review.
+    """
     def keys(atoms):
         return [(text, occurrence) for text, _, occurrence, _ in assigned_passages(atoms, [])]
 
     old, new = keys(before), keys(after)
-    positions = {}
-    start = 0
-    while start < min(len(old), len(new)) and old[start][0] == new[start][0]:
-        positions[start] = start
-        start += 1
-    end_old, end_new = len(old), len(new)
-    while end_old > start and end_new > start and old[end_old-1][0] == new[end_new-1][0]:
-        end_old -= 1
-        end_new -= 1
-        positions[end_old] = end_new
-    if end_old == end_new:
-        positions.update((i, i) for i in range(start, end_old))
-    else:
-        # A split or merge is ambiguous. Retain the unchanged lines in the edited region.
-        remaining = {key: i for i, key in enumerate(new[start:end_new], start)}
-        for i in range(start, end_old):
-            if old[i] in remaining:
-                positions[i] = remaining[old[i]]
-    indices = {key: i for i, key in enumerate(old)}
-    result = []
-    for rule in assignments:
-        i = indices.get((rule["text"], rule["occurrence"]))
-        if i in positions:
-            text, occurrence = new[positions[i]]
-            updated = dict(rule, text=text, occurrence=occurrence)
-            if rule["text"] != text and "variant" in updated:
+    rules = {(rule["text"], rule["occurrence"]): rule for rule in assignments}
+    speakers = [rules.get(key) for key in old]
+    pending = {(item["text"], item["occurrence"]) for item in review}
+
+    def voice(i):
+        # An assigned voice that is missing still differs from the default.
+        return (speakers[i]["voice"],) if i is not None and speakers[i] else None
+
+    def differ(sources):
+        voices = [voice(i) for i in sources]
+        return any(v != voices[0] for v in voices[1:])
+
+    a, b = [text for text, _ in old], [text for text, _ in new]
+    source, options = align_lines(a, b)
+    old_count, new_count = Counter(a), Counter(b)
+    unique = {text for text in old_count if old_count[text] == 1 and new_count[text] == 1}
+    unsure = {j for j, found in options.items() if b[j] not in unique and differ(list(found))}
+    # Edited regions sit between the pairs found above.
+    regions = []
+    last_i = last_j = -1
+    for j, i in sorted(source.items()) + [(len(b), len(a))]:
+        regions.append((range(last_i+1, i), range(last_j+1, j)))
+        last_i, last_j = i, j
+    # A line that appears once on each side is the same line, even if it moved.
+    places = {text: i for i, text in enumerate(a)}
+    for j, text in enumerate(b):
+        if j not in source and text in unique:
+            source[j] = places[text]
+    used = set(source.values())
+    for left, right in regions:
+        left = [i for i in left if i not in used]
+        right = [j for j in right if j not in source]
+        if not left or not right:
+            continue
+        old_words = [(word, i) for i in left for word in a[i].split()]
+        new_words = [(word, j) for j in right for word in b[j].split()]
+        shared = {j: Counter() for j in right}
+        blocks = SequenceMatcher(None, [w for w, _ in old_words], [w for w, _ in new_words],
+                                 autojunk=False).get_matching_blocks()
+        for i, j, size in blocks:
+            for k in range(size):
+                shared[new_words[j+k][1]][old_words[i+k][1]] += 1
+        for place, j in enumerate(right):
+            found = shared[j]
+            if found and 2*sum(found.values()) >= len(b[j].split()):
+                source[j] = found.most_common(1)[0][0]
+                if differ(list(found)):
+                    unsure.add(j)
+            elif len(left) == len(right):
+                source[j] = left[place]
+        # Keep a speaker whose line has no clear successor, on the nearest free line.
+        kept = {source[j] for j in right if j in source}
+        for place, i in enumerate(left):
+            free = [j for j in right if j not in source]
+            if speakers[i] and i not in kept and free:
+                target = right[min(place, len(right)-1)]
+                j = min(free, key=lambda j: abs(j-target))
+                source[j] = i
+                unsure.add(j)
+    result, flagged = [], []
+    for j, (text, occurrence) in enumerate(new):
+        i = source.get(j)
+        if i is not None and speakers[i]:
+            updated = dict(speakers[i], text=text, occurrence=occurrence)
+            if a[i] != text and "variant" in updated:
                 updated["variant"] = 0
             result.append(updated)
-    return result
+        if j in unsure or (i is not None and old[i] in pending):
+            flagged.append(dict(text=text, occurrence=occurrence))
+    return result, flagged
 
 def assigned_passages(atoms, assignments, preview=None):
     """Match within one chapter. A preview keeps the voices of the original passages."""

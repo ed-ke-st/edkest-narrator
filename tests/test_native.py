@@ -93,6 +93,19 @@ def run():
         assert ask("generate", **revised)[-1]["event"] == "done"
         assert ask("export", path=str(tmp/"revised.wav"), **revised)[-1]["event"] == "done"
         assert ask("plan", **dict(revised, text="Intro.\n\n"+mixed["text"]))[-1]["assignments"][0]["occurrence"] == 1
+        long = "This opening paragraph is long enough that the planner keeps it apart from its neighbours."
+        same = "This repeated line is also long enough to stay a passage of its own in the plan, every time."
+        script = lambda *lines: "\n\n".join(lines)
+        voiced = dict(language="en", voice=voice, previousText=script(long, same, long, same),
+                      assignments=[dict(text=same, occurrence=1, voice=second, ruleIndex=0)])
+        moved = ask("plan", **voiced, text=script(long, same, same, long, same))[-1]
+        assert [(r["occurrence"], r["ruleIndex"]) for r in moved["assignments"]] == [(2, 0)] and moved["review"] == []
+        guess = ask("plan", **dict(voiced, previousText=script(long, same, same)),
+                    text=script(long, same, same, same))[-1]
+        assert guess["review"] == [dict(text=same, occurrence=1), dict(text=same, occurrence=2)], guess
+        later = ask("plan", language="en", voice=voice, review=guess["review"], assignments=guess["assignments"],
+                    previousText=script(long, same, same, same), text=script("Rewritten. "+long, same, same, same))[-1]
+        assert later["review"] == guess["review"] and later["assignments"] == guess["assignments"]
         for code in ("ru","de","fr","es","it","pt"):
             assert ask("generate", **{**base, "language": code, "text": "Test."})[-1]["event"] == "done"
         # Singing and export_audio ops on native_worker

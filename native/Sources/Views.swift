@@ -454,6 +454,8 @@ struct EditorView: View {
         if tab == 0 {
             return store.selected.isEmpty ? "Select text to preview it" : "\(store.selected.count) characters selected"
         }
+        let unsure = passages.filter { store.current.chapter.needsReview($0) }.count
+        if unsure > 0 { return unsure == 1 ? "Check the voice on 1 passage" : "Check the voice on \(unsure) passages" }
         let ready = passages.filter { $0.file != nil }.count
         return passages.isEmpty ? "" : ready == passages.count ? "All passages ready" : "\(ready) of \(passages.count) ready"
     }
@@ -524,6 +526,15 @@ struct PassageRow: View {
                 .accessibilityLabel("Voice for passage \(passage.id + 1)")
                 .accessibilityValue(store.voice(assignment?.voiceID ?? project.voiceID)?.name ?? "Choose a voice")
                 .disabled(store.job != nil || store.exporting || store.voices.isEmpty)
+                if project.chapter.needsReview(passage) {
+                    HStack(spacing: 8) {
+                        Label("Check this voice after your edit", systemImage: "exclamationmark.circle")
+                        Button("Keep") { store.confirmVoice(of: passage) }.buttonStyle(Quiet())
+                            .accessibilityLabel("Keep this voice for passage \(passage.id + 1)")
+                            .help("Choose another voice above, or keep this one.")
+                    }
+                    .font(.system(size: 12)).foregroundStyle(Color.accentText)
+                }
                 if count > 1 {
                     HStack(spacing: 2) {
                         Button { store.selectTake(take - 1, for: passage) } label: { Image(systemName: "chevron.left") }

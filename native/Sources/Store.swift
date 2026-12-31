@@ -45,20 +45,29 @@ struct VoiceAssignment: Codable, Hashable {
     var count = 1
 }
 
+/// One occurrence of a line within a chapter.
+struct PassageKey: Codable, Hashable {
+    let text: String
+    let occurrence: Int
+}
+
 struct Chapter: Codable, Identifiable, Hashable {
     var id = UUID()
     var text = ""
     var assignments: [VoiceAssignment]?
     var previousText: String?
+    /// Passages whose voice is a guess after an edit.
+    var review: [PassageKey]?
 
     mutating func edit(_ newText: String) {
-        if assignments?.isEmpty == false && previousText == nil && text != newText {
+        let tracked = assignments?.isEmpty == false || review?.isEmpty == false
+        if tracked && previousText == nil && text != newText {
             previousText = text
         }
         text = newText
     }
 
-    mutating func applyAssignments(_ items: [[String: Any]]) {
+    mutating func applyAssignments(_ items: [[String: Any]], review flagged: [[String: Any]] = []) {
         let old = assignments ?? []
         let updated: [VoiceAssignment] = items.compactMap { item in
             guard let index = item["ruleIndex"] as? Int, old.indices.contains(index),
@@ -69,7 +78,21 @@ struct Chapter: Codable, Identifiable, Hashable {
             return VoiceAssignment(text: text, occurrence: occurrence, voiceID: rule.voiceID)
         }
         assignments = updated.isEmpty ? nil : updated
+        let keys: [PassageKey] = flagged.compactMap { item in
+            guard let text = item["text"] as? String, let occurrence = item["occurrence"] as? Int else { return nil }
+            return PassageKey(text: text, occurrence: occurrence)
+        }
+        review = keys.isEmpty ? nil : keys
         previousText = nil
+    }
+
+    func needsReview(_ passage: Passage) -> Bool {
+        review?.contains(PassageKey(text: passage.text, occurrence: passage.occurrence)) ?? false
+    }
+
+    mutating func confirmVoice(of passage: Passage) {
+        review?.removeAll { $0.text == passage.text && $0.occurrence == passage.occurrence }
+        if review?.isEmpty == true { review = nil }
     }
 
     func assignment(for passage: Passage) -> VoiceAssignment? {
@@ -83,6 +106,7 @@ struct Chapter: Codable, Identifiable, Hashable {
             rules.append(VoiceAssignment(text: passage.text, occurrence: passage.occurrence, voiceID: voiceID))
         }
         assignments = rules.isEmpty ? nil : rules
+        confirmVoice(of: passage)
     }
 
     /// The first line, or the line after the front matter when a wider gap sets it apart.
@@ -2309,6 +2333,7 @@ final class Store: ObservableObject {
         }
         var result: [String: Any] = ["text": chapter.text, "ending": project.ends(chapter), "assignments": assignments]
         if let previousText = chapter.previousText { result["previousText"] = previousText }
+        if let review = chapter.review { result["review"] = review.map { ["text": $0.text, "occurrence": $0.occurrence] } }
         return result
     }
 
@@ -2354,7 +2379,8 @@ final class Store: ObservableObject {
                 if let rules = event.data["assignments"] as? [[String: Any]],
                    let i = self.projects.firstIndex(where: { $0.id == project.id }),
                    let j = self.projects[i].editions[project.language]?.firstIndex(of: chapter) {
-                    self.projects[i].editions[project.language]?[j].applyAssignments(rules)
+                    self.projects[i].editions[project.language]?[j].applyAssignments(
+                        rules, review: event.data["review"] as? [[String: Any]] ?? [])
                 }
                 let items = event.data["passages"] as? [[String: Any]] ?? []
                 self.passages[id] = items.enumerated().map { i, item in
@@ -2425,6 +2451,12 @@ final class Store: ObservableObject {
         start(project, body(project, scope), title: name(project, scope), total: passages(scope).count, then: { [weak self] in
             self?.load(project, scope, play: false)
         })
+    }
+
+    func confirmVoice(of passage: Passage) {
+        var project = current
+        project.chapters[project.index].confirmVoice(of: passage)
+        current = project
     }
 
     func assign(_ voiceID: UUID?, to passage: Passage) {

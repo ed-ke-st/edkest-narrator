@@ -170,7 +170,9 @@ def op_plan(req):
     result = dict(passages=out)
     if "previousText" in req:
         part = split(req["text"], req.get("ending", True))
-        result["assignments"] = chapter_assignments(req, part)
+        before = split(req["previousText"], req.get("ending", True))
+        result["assignments"], result["review"] = n.rebase_voices(
+            before, part, req.get("assignments", []), req.get("review", []))
     return result
 
 
