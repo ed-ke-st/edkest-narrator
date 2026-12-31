@@ -45,20 +45,29 @@ struct VoiceAssignment: Codable, Hashable {
     var count = 1
 }
 
+/// One occurrence of a line within a chapter.
+struct PassageKey: Codable, Hashable {
+    let text: String
+    let occurrence: Int
+}
+
 struct Chapter: Codable, Identifiable, Hashable {
     var id = UUID()
     var text = ""
     var assignments: [VoiceAssignment]?
     var previousText: String?
+    /// Passages whose voice is a guess after an edit.
+    var review: [PassageKey]?
 
     mutating func edit(_ newText: String) {
-        if assignments?.isEmpty == false && previousText == nil && text != newText {
+        let tracked = assignments?.isEmpty == false || review?.isEmpty == false
+        if tracked && previousText == nil && text != newText {
             previousText = text
         }
         text = newText
     }
 
-    mutating func applyAssignments(_ items: [[String: Any]]) {
+    mutating func applyAssignments(_ items: [[String: Any]], review flagged: [[String: Any]] = []) {
         let old = assignments ?? []
         let updated: [VoiceAssignment] = items.compactMap { item in
             guard let index = item["ruleIndex"] as? Int, old.indices.contains(index),
@@ -69,7 +78,21 @@ struct Chapter: Codable, Identifiable, Hashable {
             return VoiceAssignment(text: text, occurrence: occurrence, voiceID: rule.voiceID)
         }
         assignments = updated.isEmpty ? nil : updated
+        let keys: [PassageKey] = flagged.compactMap { item in
+            guard let text = item["text"] as? String, let occurrence = item["occurrence"] as? Int else { return nil }
+            return PassageKey(text: text, occurrence: occurrence)
+        }
+        review = keys.isEmpty ? nil : keys
         previousText = nil
+    }
+
+    func needsReview(_ passage: Passage) -> Bool {
+        review?.contains(PassageKey(text: passage.text, occurrence: passage.occurrence)) ?? false
+    }
+
+    mutating func confirmVoice(of passage: Passage) {
+        review?.removeAll { $0.text == passage.text && $0.occurrence == passage.occurrence }
+        if review?.isEmpty == true { review = nil }
     }
 
     func assignment(for passage: Passage) -> VoiceAssignment? {
@@ -83,6 +106,7 @@ struct Chapter: Codable, Identifiable, Hashable {
             rules.append(VoiceAssignment(text: passage.text, occurrence: passage.occurrence, voiceID: voiceID))
         }
         assignments = rules.isEmpty ? nil : rules
+        confirmVoice(of: passage)
     }
 
     /// The first line, or the line after the front matter when a wider gap sets it apart.
@@ -629,6 +653,7 @@ enum VoiceSheet: Identifiable {
 }
 
 struct Passage: Identifiable, Hashable {
+    var gap: Double = 0
     var id: Int
     var text: String
     var occurrence: Int
@@ -697,6 +722,8 @@ final class Store: ObservableObject {
     private var planTasks: [UUID: Task<Void, Never>] = [:]
     private var planNumber: [UUID: Int] = [:]
     private var planned: [UUID: Int] = [:]
+    /// Only the newest request to listen may put its audio in the player.
+    private var listenNumber = 0
     private var loadingFromDisk = false
     private var activity: NSObjectProtocol?
 
@@ -1434,6 +1461,20 @@ final class Store: ObservableObject {
         guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             problem = "Enter lyrics first, one line per phrase."
             return
+        }
+        let notes = song.phrases.flatMap(\.notes)
+        let hasMelody = song.keyName != nil || notes.count > 1 || notes.contains {
+            $0.userEdited == true || !$0.lyric.isEmpty || $0.midi != 60 || $0.beat != 0 || $0.beats != 1
+        }
+        if hasMelody && !tryAnother && keyOverride == "" && chordsOverride == "" {
+            let alert = NSAlert()
+            alert.messageText = "Replace the current melody?"
+            alert.informativeText = "Create melody will generate new notes from the backing and lyrics. Choose Cancel to keep your current notes and timing."
+            let replace = alert.addButton(withTitle: "Replace melody")
+            replace.keyEquivalent = ""
+            let cancel = alert.addButton(withTitle: "Cancel")
+            cancel.keyEquivalent = "\r"
+            guard alert.runModal() == .alertFirstButtonReturn, currentSong == song else { return }
         }
         let variation = tryAnother ? ((song.melodyVariation ?? 0) + 1) : (song.melodyVariation ?? 0)
         var req: [String: Any] = [
@@ -2309,6 +2350,7 @@ final class Store: ObservableObject {
         }
         var result: [String: Any] = ["text": chapter.text, "ending": project.ends(chapter), "assignments": assignments]
         if let previousText = chapter.previousText { result["previousText"] = previousText }
+        if let review = chapter.review { result["review"] = review.map { ["text": $0.text, "occurrence": $0.occurrence] } }
         return result
     }
 
@@ -2354,11 +2396,12 @@ final class Store: ObservableObject {
                 if let rules = event.data["assignments"] as? [[String: Any]],
                    let i = self.projects.firstIndex(where: { $0.id == project.id }),
                    let j = self.projects[i].editions[project.language]?.firstIndex(of: chapter) {
-                    self.projects[i].editions[project.language]?[j].applyAssignments(rules)
+                    self.projects[i].editions[project.language]?[j].applyAssignments(
+                        rules, review: event.data["review"] as? [[String: Any]] ?? [])
                 }
                 let items = event.data["passages"] as? [[String: Any]] ?? []
                 self.passages[id] = items.enumerated().map { i, item in
-                    Passage(id: i, text: item["text"] as? String ?? "",
+                    Passage(gap: item["gap"] as? Double ?? 0, id: i, text: item["text"] as? String ?? "",
                             occurrence: item["occurrence"] as? Int ?? 0,
                             file: item["file"] as? String, seconds: item["seconds"] as? Double)
                 }
@@ -2388,6 +2431,7 @@ final class Store: ObservableObject {
             return
         }
         player.stop()
+        listenNumber += 1
         job = Job(projectID: project.id, title: title, total: max(total, 1))
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled], reason: "Generating narration")
@@ -2422,9 +2466,16 @@ final class Store: ObservableObject {
             problem = "Fill in or remove empty chapters first."
             return
         }
+        let inputs = audioInputs(project, scope)
         start(project, body(project, scope), title: name(project, scope), total: passages(scope).count, then: { [weak self] in
-            self?.load(project, scope, play: false)
+            self?.listen(project, scope, inputs: inputs, play: false)
         })
+    }
+
+    func confirmVoice(of passage: Passage) {
+        var project = current
+        project.chapters[project.index].confirmVoice(of: passage)
+        current = project
     }
 
     func assign(_ voiceID: UUID?, to passage: Passage) {
@@ -2454,8 +2505,9 @@ final class Store: ObservableObject {
             body["text"] = text
             body["ending"] = false
         }
+        let inputs = audioInputs(project, .chapter)
         start(project, body, title: "Preview", total: 1, then: { [weak self] in
-            self?.listen(project, body, title: "Preview", play: true)
+            self?.listen(project, .chapter, inputs: inputs, preview: body, play: true)
         })
     }
 
@@ -2532,22 +2584,76 @@ final class Store: ObservableObject {
         }
     }
 
-    private func listen(_ project: Project, _ body: [String: Any], title: String, play: Bool) {
-        player.stop()
-        let code = project.language.uppercased()
-        export(project, body, title: title, to: cache.appending(path: "app-preview.wav")) { [weak self] url in
-            self?.player.load(url, key: "joined", title: title, detail: "\(project.displayTitle) · \(code)", play: play)
+    /// Everything that decides how passages sound. Pace and pauses are applied on export, so they're left out.
+    /// Planning may renumber or reorder voice rules without changing the audio, so their order is ignored.
+    private func audioInputs(_ project: Project, _ scope: Scope) -> NSDictionary {
+        var out = request(project)
+        out["defaultVoiceID"] = project.voiceID?.uuidString
+        var voiceIDs = [project.voiceID]
+        out["chapters"] = (scope == .chapter ? [project.chapter] : project.chapters).map { chapter -> [String: Any] in
+            let rules = (chapter.assignments ?? []).sorted { ($0.text, $0.occurrence) < ($1.text, $1.occurrence) }
+            voiceIDs += rules.map { rule -> UUID? in rule.voiceID }
+            return ["id": chapter.id.uuidString, "text": chapter.text, "ending": project.ends(chapter),
+                    "rules": rules.map { rule -> [Any] in
+                        [rule.text, rule.occurrence, rule.take, voice(rule.voiceID)?.text ?? "", rule.voiceID.uuidString]
+                    }]
+        }
+        // A trimmed or replaced recording can keep its file name.
+        out["recordings"] = voiceIDs.map { id -> Any in
+            guard let voice = voice(id),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: audio(of: voice).path),
+                  let modified = attributes[.modificationDate] as? Date else { return NSNull() }
+            return modified
+        }
+        return out as NSDictionary
+    }
+
+    /// The project as it is now, if it's still on screen and its audio still matches `inputs`.
+    private func compatible(_ project: Project, _ scope: Scope, _ inputs: NSDictionary) -> Project? {
+        guard currentID == project.id else { return nil }
+        let now = current
+        guard now.language == project.language, scope == .project || now.chapter.id == project.chapter.id,
+              audioInputs(now, scope) == inputs else { return nil }
+        return now
+    }
+
+    /// Joins saved passages and puts them in the player, unless they're out of date or something else is playing.
+    private func listen(_ project: Project, _ scope: Scope, inputs: NSDictionary,
+                        preview: [String: Any]? = nil, play: Bool) {
+        listenNumber += 1
+        let number = listenNumber
+        guard let now = compatible(project, scope, inputs), !player.playing else { return }
+        // The export overwrites the file behind this key.
+        if player.key == "joined" { player.stop() }
+        let title = preview == nil ? name(now, scope) : "Preview"
+        let code = now.language.uppercased()
+        export(now, preview ?? body(now, scope), title: title, to: cache.appending(path: "app-preview.wav")) { [weak self] url in
+            guard let self, self.listenNumber == number,
+                  let latest = self.compatible(project, scope, inputs) else { return }
+            if latest.speed != now.speed || latest.pauses != now.pauses {
+                self.listen(project, scope, inputs: inputs, preview: preview, play: play)
+                return
+            }
+            guard !self.player.playing else { return }
+            self.player.load(url, key: "joined", title: title, detail: "\(latest.displayTitle) · \(code)", play: play)
         }
     }
 
     func load(_ project: Project, _ scope: Scope, play: Bool) {
-        listen(project, body(project, scope), title: name(project, scope), play: play)
+        player.stop()
+        listen(project, scope, inputs: audioInputs(project, scope), play: play)
     }
 
-    func exportFile(_ scope: Scope, type: String) {
+    func exportFile(_ scope: Scope, type: String, passage: Passage? = nil) {
         guard let root else { return }
         let project = current
-        let title = name(project, scope)
+        var title = name(project, scope)
+        var request = body(project, scope)
+        if let passage {
+            guard scope == .chapter, passages(.chapter).contains(passage), passage.file != nil else { return }
+            title += " · Passage \(passage.id + 1)"
+            request["onlyIndex"] = passage.id
+        }
         let output = root.appending(path: "Output")
         try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let panel = NSSavePanel()
@@ -2556,7 +2662,7 @@ final class Store: ObservableObject {
         panel.nameFieldStringValue = file.replacingOccurrences(of: "[/:]", with: "-", options: .regularExpression) + "." + type
         panel.allowedContentTypes = [type == "mp3" ? .mp3 : .wav]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        export(project, body(project, scope), title: title, to: url) {
+        export(project, request, title: title, to: url) {
             NSWorkspace.shared.activateFileViewerSelecting([$0])
         }
     }

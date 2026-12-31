@@ -129,6 +129,7 @@ function runPythonJson(args,payload){
 }
 function connect(){
   invoke('init',loadState)
+  invoke('markerPrompt',()=>read(join(engine,'marker-prompt.txt')))
   invoke('save',saveState)
   if(typeof ipcMain.on==='function'){
     ipcMain.on('saveSync',(e,s)=>{
@@ -553,38 +554,53 @@ function connect(){
   })
   invoke('singReveal',folder=>folder?shell.showItemInFolder(join(validTakeFolder(folder),'Mix.wav')):shell.openPath(singTakes))
   invoke('stop',cancel)
-  invoke('start',spec=>new Promise((resolve,reject)=>{
-    if(!spec?.voice||!spec.transcript?.trim())return reject(Error('Choose a voice with a transcript.'))
-    if(job)return reject(Error('Already reading'))
-    const env={...process.env,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',PYTHONUNBUFFERED:'1',HF_HUB_DISABLE_TELEMETRY:'1',HF_HUB_DISABLE_IMPLICIT_TOKEN:'1',TOKENIZERS_PARALLELISM:'false',DO_NOT_TRACK:'1'}
-    delete env.PYTHONPATH;delete env.PYTHONHOME
-    const child=spawn(python,['-B',join(engine,'render.py')],{cwd:local,env:{...env,EDKEST_HOME:local},detached:true})
-    job=child
-    const blocker=powerSaveBlocker.start('prevent-app-suspension')
-    let error='',log='',result
-    child.on('error',e=>{error=e.message})
-    child.stderr.on('data',d=>{
-      log=(log+d).slice(-1800)
-      if(String(d).includes('Preparing the local model'))win?.webContents.send('progress',{message:'Preparing Qwen3-TTS · first download about 2.5 GB'})
+  invoke('start',async spec=>{
+    if(spec?.mode==='passage'){
+      const ext=spec.format
+      if(!['wav','mp3'].includes(ext)||!Number.isSafeInteger(spec.onlyIndex)||spec.onlyIndex<0)throw Error('Invalid passage export')
+      const {filePath,canceled}=await dialog.showSaveDialog(win,{
+        defaultPath:'Passage '+(spec.onlyIndex+1)+'.'+ext,filters:[{name:ext.toUpperCase(),extensions:[ext]}]
+      })
+      if(canceled)return null
+      if(path.extname(filePath).toLowerCase()!=='.'+ext)throw Error('Use the selected file extension.')
+      spec={...spec,destination:filePath}
+    }
+    return new Promise((resolve,reject)=>{
+      if(!spec?.voice||!spec.transcript?.trim())return reject(Error('Choose a voice with a transcript.'))
+      if(job)return reject(Error('Already reading'))
+      const env={...process.env,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',PYTHONUNBUFFERED:'1',HF_HUB_DISABLE_TELEMETRY:'1',HF_HUB_DISABLE_IMPLICIT_TOKEN:'1',TOKENIZERS_PARALLELISM:'false',DO_NOT_TRACK:'1'}
+      delete env.PYTHONPATH;delete env.PYTHONHOME
+      const child=spawn(python,['-B',join(engine,'render.py')],{cwd:local,env:{...env,EDKEST_HOME:local},detached:true})
+      job=child
+      const blocker=powerSaveBlocker.start('prevent-app-suspension')
+      let error='',log='',result
+      child.on('error',e=>{error=e.message})
+      child.stderr.on('data',d=>{
+        log=(log+d).slice(-1800)
+        if(String(d).includes('Preparing the local model'))win?.webContents.send('progress',{message:'Preparing Qwen3-TTS · first download about 2.5 GB'})
+      })
+      createInterface({input:child.stdout}).on('line',line=>{
+        try{
+          const data=JSON.parse(line)
+          if(data.error)error=data.error
+          else if(data.result)result=data.result
+          else win?.webContents.send('progress',data)
+        }catch{}
+      })
+      child.on('close',code=>{
+        powerSaveBlocker.stop(blocker)
+        job=null
+        if(child.stopping)return resolve(null)
+        if(code===0&&result){
+          if(spec.mode==='passage')shell.showItemInFolder(spec.destination)
+          return resolve(result)
+        }
+        reject(Error(error||log||'The audio engine stopped. Run Install.command again to check the runtime.'))
+      })
+      child.stdin.on('error',()=>{})
+      child.stdin.end(JSON.stringify({...spec,id:String(Date.now())}))
     })
-    createInterface({input:child.stdout}).on('line',line=>{
-      try{
-        const data=JSON.parse(line)
-        if(data.error)error=data.error
-        else if(data.result)result=data.result
-        else win?.webContents.send('progress',data)
-      }catch{}
-    })
-    child.on('close',code=>{
-      powerSaveBlocker.stop(blocker)
-      job=null
-      if(child.stopping)return resolve(null)
-      if(code===0&&result)return resolve(result)
-      reject(Error(error||log||'The audio engine stopped. Run Install.command again to check the runtime.'))
-    })
-    child.stdin.on('error',()=>{})
-    child.stdin.end(JSON.stringify({...spec,id:String(Date.now())}))
-  }))
+  })
 }
 function launch(){
   if(!fs.existsSync(join(engine,'render.py'))){

@@ -60,4 +60,30 @@ with tempfile.TemporaryDirectory() as d:
     folder=next(r.OUT.glob(task['id']+'*'))
     assert r.json.loads((folder/'Take.json').read_text())['passageVoices']==[['fake','other']]
     assert len(calls)==7
+    marked = "Привет. [[pause:0.5]] Привет."
+    assert list(r.passages(marked, .2)) == [("Привет.", .14), ("Привет.", .5)]
+    assert list(r.passages("First.\n\n[[pause:1]]\n\nLast.", .2)) == [("First.", .14), ("Last.", 1)]
+    parts = list(r.passages("Hello[[pause:0.5]]world.", .2))
+    preview = dict(prefix="Hello", text="[[pause:0.5]]world.")
+    assert list(r.n.assigned_passages(parts, [], preview))[0][0] == "world."
+    assert r.plan(marked)[1]["occurrence"] == 1
+    assert r.plan("[ordinary] [[note]]")[0]["text"] == "[ordinary] [[note]]"
+    for invalid in ("[[pause:2]]", "[[pause:1]", "[[stress:word]]"):
+        try:
+            r.plan("Hello " + invalid)
+        except ValueError as error:
+            assert "Check the marker" in str(error)
+        else:
+            raise AssertionError(invalid)
+    # Export only the second occurrence, even with an uncached neighbor.
+    task.update(mode='passage',id='1800000000009',texts=[chapter+'\n\nUnfinished.'],
+                previousTexts=[None],onlyIndex=1,destination=str(base/'single.wav'))
+    history = set(r.OUT.iterdir())
+    r.run(task,Tone)
+    assert len(calls)==7 and set(r.OUT.iterdir())==history
+    np.testing.assert_allclose(r.n.read_wav(base/'single.wav'),first[62160:110160],atol=1/32768)
+    task.update(destination=str(base/'single.mp3'),pace=1.25,take=99)
+    r.run(task,Tone)
+    assert calls[7:]==[line] and set(r.OUT.iterdir())==history
+    r.n.ffmpeg('-i',base/'single.mp3','-map','0:a','-f','null','-')
     print('Export and caching tests passed')

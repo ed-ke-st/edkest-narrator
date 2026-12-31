@@ -6,6 +6,7 @@ node tests/test_audio.cjs
 node tests/test_projects.cjs
 node tests/test_karaoke_web.cjs
 python engine/cli.py --help > /dev/null
+python tests/test_voices.py
 python tests/test_render.py
 python tests/test_cli.py
 python tests/test_native.py

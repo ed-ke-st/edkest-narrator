@@ -10,7 +10,9 @@ Native default-voice retakes are keyed by passage text within a project. An expl
 
 Each chapter can carry an optional `assignments` array. Each entry contains the planned `text`, zero-based `occurrence` among identical passages in that chapter, a `voice` object with audio path and transcript, and a `variant` number. The same mapping applies to plan, generate and export. A single-passage request can use `onlyIndex` for the index in the plan.
 
-After an edit, Native can send the previous chapter as `previousText` alongside the original assignments. The plan returns updated assignments. Studio accepts a parallel `previousTexts` array with one previous chapter or null per chapter. Both workers match unchanged passages and carry the speaker forward on one-to-one replacements.
+After an edit, Native can send the previous chapter as `previousText` alongside the original assignments. The plan returns updated assignments. Studio accepts a parallel `previousTexts` array with one previous chapter or null per chapter. Both workers match unchanged and moved passages and carry the speaker forward on one-to-one replacements and splits.
+
+A repeated or merged line can leave more than one possible speaker. The native plan then keeps the likeliest one and lists those passages in `review` as `text` and `occurrence` pairs. Native saves the list with the chapter and sends it back as `review` on later edits, so a flag follows its line until the user picks or keeps a voice. Studio uses the same matching and does not show the list yet.
 
 ## Singing and melody
 

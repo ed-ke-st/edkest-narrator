@@ -152,7 +152,7 @@ dialog:modal{overscroll-behavior:contain}
 dialog::backdrop{background:#1b201d54;backdrop-filter:blur(3px);overflow:hidden;overscroll-behavior:contain}
 #passageVoices{width:min(670px,90vw)}
 #passageList{max-height:62vh;overflow:auto}
-#passageList label{display:grid;grid-template-columns:1fr minmax(140px,32%);gap:18px;align-items:center;padding:16px 0;margin:0;border-bottom:var(--border);font:16px/1.45 Georgia,serif;letter-spacing:normal;text-transform:none;overflow-wrap:anywhere}
+#passageList>div{display:grid;grid-template-columns:1fr minmax(140px,32%) auto;gap:12px;align-items:center;padding:16px 0;margin:0;border-bottom:var(--border);font:16px/1.45 Georgia,serif;letter-spacing:normal;text-transform:none;overflow-wrap:anywhere}
 #passageList select{font:13px -apple-system,sans-serif}
 h2{font-size:21px;letter-spacing:-.5px;margin:0}
 p{color:var(--soft);font-size:13.5px;line-height:1.45}

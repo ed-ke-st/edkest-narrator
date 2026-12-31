@@ -44,6 +44,19 @@ struct NativeSmoke {
         edited.applyAssignments([["ruleIndex": 0, "text": "New text again", "occurrence": 0]])
         precondition(edited.previousText == nil && edited.assignments?.first?.voiceID == voice)
         precondition(edited.assignments?.first?.text == edited.text)
+        // A guessed voice stays flagged through saving and edits until someone settles it.
+        precondition(edited.review == nil && legacy.review == nil)
+        let guess = Passage(id: 0, text: "Yes.", occurrence: 1)
+        var unsure = Chapter(text: "Yes.\n\nYes.")
+        unsure.applyAssignments([], review: [["text": "Yes.", "occurrence": 1], ["text": "Yes.", "occurrence": 0]])
+        unsure = try JSONDecoder().decode(Chapter.self, from: JSONEncoder().encode(unsure))
+        precondition(unsure.needsReview(guess) && unsure.review?.count == 2)
+        unsure.edit("Intro.\n\nYes.\n\nYes.")
+        precondition(unsure.previousText == "Yes.\n\nYes.")
+        unsure.confirmVoice(of: guess)
+        precondition(!unsure.needsReview(guess) && unsure.review?.count == 1)
+        unsure.assign(voice, to: Passage(id: 0, text: "Yes.", occurrence: 0))
+        precondition(unsure.review == nil && unsure.assignments?.count == 1)
         // Singing models and trimAudio helper
         precondition(midiName(60) == "C4" && midiName(40) == "E2" && midiName(81) == "A5")
         // A text field binding can be read after its region is removed.

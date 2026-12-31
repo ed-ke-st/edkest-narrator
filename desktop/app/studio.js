@@ -395,7 +395,7 @@ function nav(){
   $('remove').hidden=texts().length<2
 }
 function count(){
-  const el=$('script'),words=el.value.trim().split(/\s+/).filter(Boolean).length
+  const el=$('script'),words=el.value.replace(/\[\[pause:(?:0\.25|0\.5|1)\]\]/g,' ').trim().split(/\s+/).filter(Boolean).length
   $('stats').textContent=words+' words · ~'+seconds(words*60/(145*project().pace))
   const n=el.selectionEnd-el.selectionStart
   $('selected').textContent=n?n+' characters selected':'Select text to preview'
@@ -475,6 +475,41 @@ $('textFile').onchange=async e=>{
   }
   p.index=list.length;list.push(...chapters);draw();save()
 }
+$('markerGuideButton').onclick=()=>{$('markerGuide').showModal()}
+$('copyMarkerPrompt').onclick=async()=>{
+  try{
+    await navigator.clipboard.writeText(await api.markerPrompt())
+    $('markerStatus').textContent='Copied. Paste the prompt into an AI tool and append your script.'
+  }catch{
+    $('markerStatus').textContent='Could not copy the prompt. Try again.'
+  }
+}
+function pauseAtSelection(){
+  const el=$('script')
+  for(const match of el.value.matchAll(/\[\[pause:(?:0\.25|0\.5|1)\]\]/g)){
+    const end=match.index+match[0].length
+    if(match.index<=el.selectionStart && el.selectionEnd<=end)return [match.index,end]
+  }
+}
+function updatePauseCue(){
+  const cue=$('pauseCue'), range=pauseAtSelection()
+  cue.options[0].textContent=range?'Change pause':'Insert pause'
+  cue.options[4].hidden=!range
+  cue.disabled=!range && $('script').selectionStart!==$('script').selectionEnd
+}
+$('script').addEventListener('selectionchange',updatePauseCue)
+$('pauseCue').onchange=e=>{
+  const el=$('script'), choice=e.target.value
+  if(!choice)return
+  const range=pauseAtSelection()
+  e.target.value=''
+  if(!range && el.selectionStart!==el.selectionEnd)return
+  const value=choice==='remove'?' ':'[[pause:'+choice.split(' ')[0]+']]'
+  el.setRangeText(value,...(range||[el.selectionStart,el.selectionEnd]),'end')
+  el.focus()
+  el.dispatchEvent(new Event('input',{bubbles:true}))
+  updatePauseCue()
+}
 $('script').oninput=e=>{
   const p=project(),index=p.index
   if(assignments()[index]?.length){
@@ -497,7 +532,7 @@ $('passages').onclick=async()=>{
     save()
   }
   const rows=result.passages.map(({text,occurrence},i)=>{
-    const row=document.createElement('label')
+    const row=document.createElement('div')
     const select=document.createElement('select')
     select.setAttribute('aria-label','Voice for passage '+(i+1))
     select.append(new Option('Default · '+sample().name,''))
@@ -511,7 +546,22 @@ $('passages').onclick=async()=>{
       chapters[index]=next
       save()
     }
-    row.append(text,select)
+    const actions=document.createElement('div')
+    actions.className='pair'
+    for(const format of ['wav','mp3']){
+      const button=document.createElement('button')
+      button.type='button'
+      button.className='small'
+      button.textContent=format.toUpperCase()
+      button.setAttribute('aria-label','Export passage '+(i+1)+' as '+button.textContent)
+      button.onclick=()=>{
+        if(busy||project()!==p||p.index!==index||p.lang!==lang||texts()[index]!==text)return
+        $('passageVoices').close()
+        generate('passage',{onlyIndex:i,format})
+      }
+      actions.append(button)
+    }
+    row.append(text,select,actions)
     return row
   })
   $('passageList').replaceChildren(...rows)
@@ -1277,6 +1327,8 @@ function drawRoll(){
   const lastEnd=notes.reduce((m,n)=>Math.max(m,n.beat+n.beats),0)
   const maxTime=Math.max(seconds,(s.offset||0)+beatSeconds(s,lastEnd)+0.5)
   const width=Math.min(100000,Math.max(512,seconds*scale,origin+beatSeconds(s,lastEnd+1)*scale))
+  $('gridMode').textContent=s.beatGrid?.length?'Tracked beats':'Fixed BPM'
+  $('gridMode').title=s.beatGrid?.length?'Beat lines follow the detected timing.':'Use Update tempo to track the backing.'
   roll.replaceChildren()
   for(const [start,end] of s.instrumentals||[]){
     const a=Math.max(0,start-trim),b=Math.min(seconds,end-trim)
@@ -2560,7 +2612,7 @@ async function loadTake(t){
   setStatus(t.title||'Untitled',t.lang.toUpperCase()+' · '+t.mode+' · Take '+t.take+' · '+seconds(t.seconds))
   running(false)
 }
-async function generate(mode){
+async function generate(mode,passage){
   if(busy)return
   if(!sample())return modal('record')
   const p=project(),el=$('script')
@@ -2569,10 +2621,10 @@ async function generate(mode){
   let preview
   if(mode==='preview'){
     const selected=el.value.slice(el.selectionStart,el.selectionEnd).trim()
-    const first=el.value.trim().split(/\n\s*\n/)[0]
+    const first=el.value.trim().split(/\n\s*\n/).find(part=>part.replace(/\[\[pause:(?:0\.25|0\.5|1)\]\]/g,'').trim())||''
     const text=selected||first.slice(0,280).replace(/\s+\S*$/g,m=>first.length>280?'':m)
     if(text.length>900)return problem('Choose a shorter preview of up to 900 characters.')
-    if(rules[0].length)preview={text,prefix:selected?el.value.slice(0,el.selectionStart)+el.value.slice(el.selectionStart,el.selectionEnd).match(/^\s*/)[0]:''}
+    if(rules[0].length)preview={text,prefix:selected?el.value.slice(0,el.selectionStart)+el.value.slice(el.selectionStart,el.selectionEnd).match(/^\s*/)[0]:el.value.slice(0,el.value.indexOf(first))}
     else lines=[text]
   }
   if(lines.some(t=>!t.trim()))return problem('Please enter text for each chapter you want to generate.')
@@ -2585,11 +2637,18 @@ async function generate(mode){
     spec.transcripts=Object.fromEntries(data.voices.filter(voice=>assigned.has(voice.id)).map(voice=>[voice.id,voice.text]))
     if(preview)spec.preview=preview
   }
-  $('player').pause();ref.pause();stopTrimAudio();current=null;running(true)
+  if(passage)Object.assign(spec,passage)
+  $('player').pause();ref.pause();stopTrimAudio()
+  if(!passage)current=null
+  running(true)
   $('progress').removeAttribute('value')
   setStatus('Preparing the local voice…',p.title+' · '+p.lang.toUpperCase()+' · '+mode)
   try{
     const folder=await api.start(spec)
+    if(passage){
+      setStatus(folder?'Passage exported':'Export cancelled',p.title)
+      return
+    }
     if(!folder){setStatus('Reading stopped','Completed passages are saved');return}
     await loadTake((await api.history()).find(x=>x.folder===folder))
   }catch(e){setStatus('Reading interrupted','Check the message and try again');problem(e)}
@@ -3109,6 +3168,8 @@ async function importPhoneFile(file){
   if(creatingNew&&!newName){
     $('guidedError').textContent='Enter a name for the new singer.';$('guidedError').hidden=false;return
   }
+  const destination=creatingNew?'new singer “'+newName+'”':sel?'“'+$('guidedSinger').selectedOptions[0].textContent+'”':'Unassigned'
+  if(!confirm('Import this recording into '+destination+'?\nCancel to choose another singer.'))return
   const mine=++phoneImportToken
   const cancelled=()=>mine!==phoneImportToken||!$('guidedDialog').open
   phoneImporting=true

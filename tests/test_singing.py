@@ -54,6 +54,10 @@ def check_drifting_grid():
     _, tracked = singing.backing_grid(audio)
     assert tracked[-1] > 119
     assert np.min(abs(clicks - tracked[-1])) < .05
+    # Import uses the suggested trim and a rounded offset, unlike Update tempo.
+    result = singing.analyze_audio(audio, "backing")
+    imported = result["start"] + result["offset"] + np.array(result["beatGrid"])
+    assert np.max(np.abs(imported - clicks[:len(imported)])) < .002
 
     grid = np.cumsum(np.r_[0, np.linspace(.48, .57, 240)]).tolist()
     score = dict(bpm=120, offset=.25, seconds=130, beatGrid=grid, defaultVoice="v",

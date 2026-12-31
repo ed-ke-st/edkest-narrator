@@ -46,7 +46,10 @@ final class Engine {
     }
 
     private func startIfNeeded() throws {
-        guard process == nil, let root else { return }
+        guard process == nil else { return }
+        guard let root else {
+            throw NSError(domain: "Narrator", code: 4, userInfo: [NSLocalizedDescriptionKey: "Finish setting up the voice engine, then try again."])
+        }
         let process = Process()
         process.executableURL = root.appending(path: "Runtime/bin/python")
         process.arguments = ["-B", Bundle.main.resourceURL!.appending(path: "native_worker.py").path]

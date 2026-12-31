@@ -11,7 +11,7 @@ def report(**info):
     print(json.dumps(info,ensure_ascii=False),flush=True)
 
 def validate(job):
-    if job['lang'] not in n.LANG or job['mode'] not in ('preview','chapter','book'):
+    if job['lang'] not in n.LANG or job['mode'] not in ('preview','chapter','book','passage'):
         raise ValueError('Unsupported language or mode.')
     for k,lo,hi in [('pace',.75,1.25),('pause',0,2),('take',1,99)]:
         if not lo<=job[k]<=hi: raise ValueError(f'Check {k}.')
@@ -24,9 +24,10 @@ def validate(job):
         raise ValueError('Voice assignments must match the chapters.')
 
 def passages(text,gap):
-    for i,para in enumerate(re.split(r'\n\s*\n',text.strip())):
-        for j,part in enumerate(n.split_text(n.clean(para))):
-            yield part, (.14 if not i and not j else (.16 if j else gap))
+    for i, paragraph in enumerate(n.marked_paragraphs(text)):
+        for text, cue in paragraph:
+            for j, part in enumerate(n.split_text(text)):
+                yield part, .16 if j else cue if cue is not None else .14 if not i else gap
 
 def plan(text):
     return [dict(text=part, occurrence=occurrence)
@@ -51,6 +52,12 @@ def run(job, factory=n.Reader):
                  for text, rules, previous in zip(job['texts'], assignments, sources)]
     chapters=[list(n.assigned_passages(passages(t,job['pause']), rules, job.get('preview')))
               for t, rules in zip(job['texts'], assignments)]
+    single = job['mode'] == 'passage'
+    if single:
+        index = job.get('onlyIndex')
+        if len(chapters) != 1 or type(index) is not int or not 0 <= index < len(chapters[0]):
+            raise ValueError('Choose a passage in this chapter.')
+        chapters = [[chapters[0][index]]]
     references={}
     for lines in chapters:
         for _, _, _, assignment in lines:
@@ -69,11 +76,11 @@ def run(job, factory=n.Reader):
             ref=n.digest(n.REV,'studio-v1',sample.read_bytes(),transcript,code,job['take'])
             references[voice]=(ref, sample, transcript)
     if not all(chapters):
-        raise ValueError('Choose text to preview.')
+        raise ValueError('Add words to read alongside the markers.')
     reader=None
     total=sum(map(len,chapters))
     count=0
-    label={'preview':'Preview','chapter':'Chapter','book':'Full'}[job['mode']]
+    label={'passage':'Passage','preview':'Preview','chapter':'Chapter','book':'Full'}[job['mode']]
     title=job['title'].strip()[:100] or 'Untitled'
     slug=re.sub(r'[^\w -]','',title,flags=re.UNICODE).strip()[:42] or 'Reading'
     dest=OUT/f"{job['id']}  {slug}  {code.upper()}  {label}"
@@ -110,9 +117,11 @@ def run(job, factory=n.Reader):
                                 if attempt==2: raise ValueError(f'Check the wording near “{text[:65]}” and try a different take.')
                         n.write_wav(path,[x])
                     count+=1
-                    w.writeframes(bytes(2*round(n.RATE*pause*job['pace'])))
+                    if not single:
+                        w.writeframes(bytes(2*round(n.RATE*pause*job['pace'])))
                     w.writeframes((x*32767).round().astype('<i2').tobytes())
-                w.writeframes(bytes(2*round(n.RATE*.55)))
+                if not single:
+                    w.writeframes(bytes(2*round(n.RATE*.55)))
             track=folder/f'{i:02}.wav'
             if job['pace']==1: raw.replace(track)
             else:
@@ -120,6 +129,20 @@ def run(job, factory=n.Reader):
                 raw.unlink()
             tracks.append(track)
         report(done=count,total=total,message='Exporting audio')
+        if single:
+            destination = Path(job['destination'])
+            if destination.suffix.lower() not in ('.wav', '.mp3'):
+                raise ValueError('Export to a WAV or MP3 file.')
+            with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.narrator-') as temp:
+                output = Path(temp) / ('passage' + destination.suffix.lower())
+                if output.suffix == '.wav':
+                    n.ffmpeg('-i', tracks[0], '-c:a', 'pcm_s16le', output)
+                else:
+                    n.ffmpeg('-i', tracks[0], '-c:a', 'libmp3lame', '-b:a', '128k',
+                             '-metadata', 'comment='+n.LABEL[code], output)
+                output.replace(destination)
+            report(result='exported')
+            return
         full=folder/'Reading.wav'
         if len(tracks)==1: tracks[0].replace(full)
         else:
