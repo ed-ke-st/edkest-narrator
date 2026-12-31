@@ -129,6 +129,7 @@ function runPythonJson(args,payload){
 }
 function connect(){
   invoke('init',loadState)
+  invoke('markerPrompt',()=>read(join(engine,'marker-prompt.txt')))
   invoke('save',saveState)
   if(typeof ipcMain.on==='function'){
     ipcMain.on('saveSync',(e,s)=>{

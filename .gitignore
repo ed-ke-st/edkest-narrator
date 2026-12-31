@@ -39,6 +39,7 @@ Projects.json
 *.onnx
 *.txt
 !requirements.txt
+!engine/marker-prompt.txt
 Narrator Library/
 *.icns
 *.m4b

@@ -20,6 +20,36 @@ LABEL = {"ru": "Озвучено с помощью ИИ.", "en": "AI-generated n
 def clean(s):
     return " ".join(s.split())
 
+PAUSE = re.compile(r"\[\[pause:(0\.25|0\.5|1)\]\]")
+
+def validate_markers(text):
+    """Reserve double-bracket commands while leaving ordinary brackets alone."""
+    remaining = PAUSE.sub(" ", text)
+    if re.search(r"\[\[\s*(?:pause\b|[a-z]+\s*:)", remaining, re.IGNORECASE):
+        raise ValueError("Check the marker. Use [[pause:0.25]], [[pause:0.5]] or [[pause:1]], or remove it.")
+
+def spoken(text):
+    return clean(PAUSE.sub(" ", text))
+
+def marked_paragraphs(text):
+    """Carry standalone cues to the next phrase. Ignore cues at the edges."""
+    validate_markers(text)
+    pending = None
+    seen = False
+    for paragraph in re.split(r"\n\s*\n", text):
+        parts = []
+        pieces = PAUSE.split(paragraph)
+        for i in range(0, len(pieces), 2):
+            if i:
+                pending = float(pieces[i-1])
+            phrase = clean(pieces[i])
+            if phrase:
+                parts.append((phrase, pending if seen else None))
+                seen = True
+                pending = None
+        if parts:
+            yield parts
+
 def rebase_assignments(before, after, assignments):
     """Keep the speaker on a rewritten line and follow unchanged lines past insertions."""
     return rebase_voices(before, after, assignments)[0]
@@ -177,8 +207,11 @@ def assigned_passages(atoms, assignments, preview=None):
     first_gap = None
     if preview is not None:
         prefix = preview["prefix"]
-        start = len(clean(prefix)) + int(bool(prefix.strip()) and prefix[-1].isspace())
-        end = start + len(clean(preview["text"]))
+        selection = preview["text"]
+        validate_markers(prefix)
+        validate_markers(selection)
+        end = len(spoken(prefix + selection))
+        start = end - len(spoken(selection))
     for text, gap in atoms:
         occurrence = occurrences.get(text, 0)
         occurrences[text] = occurrence + 1
@@ -247,26 +280,27 @@ def split_text(t, limit=280):
         t=t[cut+1:]
     return bits+[t]
 
-def paragraphs(path):
-    return [clean(t) for t in re.split(r"\n\s*\n",path.read_text(encoding="utf-8-sig")) if clean(t)]
-
 def chapter(path, last=False):
-    paras=paragraphs(path)
+    text = path.read_text(encoding="utf-8-sig")
+    paras = list(marked_paragraphs(text))
     if not paras:
         raise ValueError(f"Empty chapter {path}")
     # Separate the opening title and byline, and let the last punch line breathe.
     atoms=[]
     for i,p in enumerate(paras):
-        for j,s in enumerate(split_text(p)):
-            gap=.20 if j else .42
-            if i==1 and j==0: gap=.70
-            if last and i==len(paras)-1 and j==0: gap=1.15
-            if atoms and gap==.42 and len(atoms[-1][0])<78 and len(s)+len(atoms[-1][0])<240:
-                old,pause=atoms.pop()
-                atoms.append((old+" "+s,pause))
-            else:
-                atoms.append((s,gap))
-    assert " ".join(s for s,_ in atoms)==" ".join(paras)
+        for part, cue in p:
+            for j, s in enumerate(split_text(part)):
+                gap = .20 if j else .42
+                if i == 1 and not j: gap = .70
+                if last and i == len(paras)-1 and not j: gap = 1.15
+                if cue is not None and not j:
+                    gap = cue
+                if atoms and gap == .42 and len(atoms[-1][0]) < 78 and len(s)+len(atoms[-1][0]) < 240:
+                    old, pause = atoms.pop()
+                    atoms.append((old+" "+s, pause))
+                else:
+                    atoms.append((s, gap))
+    assert " ".join(s for s,_ in atoms)==spoken(text)
     return atoms
 
 class Reader:

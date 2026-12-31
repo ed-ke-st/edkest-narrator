@@ -380,6 +380,11 @@ struct Sidebar: View {
 struct EditorView: View {
     @EnvironmentObject var store: Store
     @AppStorage("tab") private var tab = 0
+    @State private var editorView: NSTextView?
+    @State private var marker: NSRange?
+    @State private var showGuide = false
+    @State private var copyStatus = ""
+    private let pauses = ["0.25", "0.5", "1"]
 
     private var text: Binding<String> {
         let id = store.current.chapter.id
@@ -405,7 +410,12 @@ struct EditorView: View {
             }
             .padding(.horizontal, 38).padding(.top, 20).padding(.bottom, 18)
             Color.rule.frame(height: 1).padding(.horizontal, 38)
-            if tab == 0 { editor(project) } else { PassageList(passages: passages) }
+            if tab == 0 {
+                editor(project)
+                pauseControls
+            } else {
+                PassageList(passages: passages)
+            }
             HStack {
                 Text(stats(project)).monospacedDigit()
                 Spacer()
@@ -417,14 +427,92 @@ struct EditorView: View {
         .background(Color.paper)
         .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
             guard let view = note.object as? NSTextView, view.string == store.current.chapter.text else { return }
+            editorView = view
+            let selection = view.selectedRange()
+            let source = view.string as NSString
+            marker = pauses.map { source.range(of: "[[pause:\($0)]]", options: .backwards,
+                range: NSRange(location: 0, length: min(source.length, selection.location + 14))) }
+                .first { $0.location != NSNotFound && $0.location <= selection.location && NSMaxRange($0) >= NSMaxRange(selection) }
             let raw = (view.string as NSString).substring(with: view.selectedRange())
             let chosen = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             store.selectionPrefix = (view.string as NSString).substring(to: view.selectedRange().location)
                 + raw.prefix(while: { $0.isWhitespace })
             if store.selected != chosen { store.selected = chosen }
         }
-        .onChange(of: project.chapter.id) { store.selected = "" }
-        .onChange(of: tab) { store.selected = "" }
+        .onChange(of: project.chapter.id) { clearSelection() }
+        .onChange(of: tab) { clearSelection() }
+    }
+
+    private func clearSelection() {
+        store.selected = ""
+        editorView = nil
+        marker = nil
+    }
+
+    private var pauseControls: some View {
+        HStack(spacing: 10) {
+            Menu(marker == nil ? "Insert pause" : "Change pause") {
+                ForEach(pauses, id: \.self) { seconds in
+                    Button("\(seconds) s") { setPause("[[pause:\(seconds)]]") }
+                }
+                if marker != nil {
+                    Divider()
+                    Button("Remove pause") { setPause(" ") }
+                }
+            }
+            .fixedSize()
+            .disabled(editorView == nil || (marker == nil && !store.selected.isEmpty))
+            Text("Click a pause to edit it.")
+                .font(.system(size: 12)).foregroundStyle(Color.soft)
+            Spacer()
+            Button("Marker guide") {
+                copyStatus = ""
+                showGuide = true
+            }
+            .buttonStyle(Quiet())
+            .popover(isPresented: $showGuide) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Heading("Pause markers")
+                    Text("Paste your script or choose File → Import Text… to open a UTF-8 file. Put a marker between phrases.")
+                    Text("The door opened. [[pause:0.5]] Nobody was there.").monospaced()
+                    ForEach(pauses, id: \.self) { seconds in
+                        Text("[[pause:\(seconds)]]  ·  \(seconds) seconds").monospaced()
+                    }
+                    Text("Click a marker to change or remove it. Select both phrases and choose Preview selection. The Pauses slider scales the marked time.")
+                    Text("Replace an invalid marker with one above or remove it.")
+                    Button("Copy AI prompt", action: copyPrompt)
+                    Text(copyStatus.isEmpty ? "Paste the prompt into an AI tool and append your script." : copyStatus)
+                        .foregroundStyle(Color.soft)
+                }
+                .padding(20).frame(width: 420)
+            }
+        }
+        .padding(.horizontal, 38)
+    }
+
+    private func copyPrompt() {
+        guard let url = Bundle.main.url(forResource: "marker-prompt", withExtension: "txt"),
+              let prompt = try? String(contentsOf: url, encoding: .utf8) else {
+            copyStatus = "Could not read the prompt."
+            return
+        }
+        let board = NSPasteboard.general
+        board.clearContents()
+        copyStatus = board.setString(prompt, forType: .string) ? "Copied. Append your script after the prompt." : "Could not copy the prompt."
+    }
+
+    private func setPause(_ value: String) {
+        guard let view = editorView, view.string == text.wrappedValue else { return }
+        let selection = view.selectedRange()
+        let range = marker ?? selection
+        guard marker != nil || selection.length == 0 else { return }
+        let source = view.string as NSString
+        guard NSMaxRange(range) <= source.length else { return }
+        if marker != nil {
+            guard pauses.contains(where: { source.substring(with: range) == "[[pause:\($0)]]" }) else { return }
+        }
+        view.window?.makeFirstResponder(view)
+        view.insertText(value, replacementRange: range)
     }
 
     private func editor(_ project: Project) -> some View {
@@ -442,7 +530,7 @@ struct EditorView: View {
     }
 
     private func stats(_ project: Project) -> String {
-        let words = project.chapter.text.split(whereSeparator: \.isWhitespace).count
+        let words = project.chapter.text.replacingOccurrences(of: #"\[\[pause:(0\.25|0\.5|1)\]\]"#, with: " ", options: .regularExpression).split(whereSeparator: \.isWhitespace).count
         let passages = store.passages(.chapter)
         if store.complete(.chapter) {
             return "\(words) words · \(clock(passages.compactMap(\.seconds).reduce(0, +) / project.speed)) of speech"
@@ -508,6 +596,10 @@ struct PassageRow: View {
             }
             .frame(width: 30, height: 28)
             VStack(alignment: .leading, spacing: 6) {
+                if passage.id > 0 {
+                    Text("Pause · \(String(format: "%.2f", passage.gap * project.pauses)) s")
+                        .font(.system(size: 12)).foregroundStyle(Color.soft)
+                }
                 Text(passage.text).font(.system(size: 15, design: .serif)).lineSpacing(4).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(passage.file == nil ? Color.soft : Color.ink)
@@ -807,9 +899,12 @@ struct SettingsPanel: View {
         }
         .padding(.bottom, 12)
         VStack(spacing: 14) {
-            Adjust("Pace", $store.current.speed, 0.75...1.3, 0.05, format: "%.2f×")
-            Adjust("Pauses", $store.current.pauses, 0...2.5, 0.1, format: "%.1f×")
-            Adjust("Expressiveness", $store.current.delivery.temperature, 0.3...1.2, 0.05)
+            Adjust("Pace", $store.current.speed, 0.75...1.3, 0.05, format: "%.2f×",
+                       explanation: "Higher values speed up speech. 1× keeps the original speed.")
+            Adjust("Pauses", $store.current.pauses, 0...2.5, 0.1, format: "%.1f×",
+                       explanation: "Scales silence between passages and at pause markers. 0× removes those gaps.")
+            Adjust("Expressiveness", $store.current.delivery.temperature, 0.3...1.2, 0.05,
+                       explanation: "Higher values vary the delivery more. Lower values give a steadier reading.")
             Button { advanced.toggle() } label: {
                 HStack {
                     Text("Advanced").font(.system(size: 13)).foregroundStyle(Color.ink)
@@ -819,16 +914,20 @@ struct SettingsPanel: View {
             }
             .buttonStyle(Quiet()).accessibilityValue(advanced ? "Expanded" : "Collapsed")
             if advanced {
-                Adjust("Sound variety (top-p)", $store.current.delivery.topP, 0.5...1, 0.05)
-                Adjust("Choices per step (top-k)", $store.current.delivery.topK, 5...100, 5, format: "%.0f")
-                Adjust("Repetition penalty", $store.current.delivery.repetition, 1.5...2, 0.05)
+                Adjust("Sound variety (top-p)", $store.current.delivery.topP, 0.5...1, 0.05,
+                       explanation: "Higher values allow less likely sounds. Lower values favor familiar choices.")
+                Adjust("Choices per step (top-k)", $store.current.delivery.topK, 5...100, 5, format: "%.0f",
+                       explanation: "Limits how many possible sounds the model considers at each step.")
+                Adjust("Repetition penalty", $store.current.delivery.repetition, 1.5...2, 0.05,
+                       explanation: "Higher values discourage repeating sounds and may change pronunciation.")
                 Toggle(isOn: $store.current.ending) {
                     Text("Hold before the last paragraph").font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch).controlSize(.mini)
+                .help("Adds a longer pause before the final paragraph of the last chapter.")
             }
         }
-        Text("Pace and pauses reuse your audio. Expressiveness changes sampling and needs a new reading.")
+        Text("Pace and pauses reuse your audio. Changes to sampling need a new reading.")
             .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
     }
 

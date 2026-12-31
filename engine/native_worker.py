@@ -40,7 +40,7 @@ class Script:
 
 
 def split(text, ending):
-    if not text.strip():
+    if not n.spoken(text):
         return []
     atoms = n.chapter(Script(text), ending)
     return [(s, .25 if i == 0 else gap) for i, (s, gap) in enumerate(atoms)]

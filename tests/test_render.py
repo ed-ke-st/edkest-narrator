@@ -60,4 +60,19 @@ with tempfile.TemporaryDirectory() as d:
     folder=next(r.OUT.glob(task['id']+'*'))
     assert r.json.loads((folder/'Take.json').read_text())['passageVoices']==[['fake','other']]
     assert len(calls)==7
+    marked = "Привет. [[pause:0.5]] Привет."
+    assert list(r.passages(marked, .2)) == [("Привет.", .14), ("Привет.", .5)]
+    assert list(r.passages("First.\n\n[[pause:1]]\n\nLast.", .2)) == [("First.", .14), ("Last.", 1)]
+    parts = list(r.passages("Hello[[pause:0.5]]world.", .2))
+    preview = dict(prefix="Hello", text="[[pause:0.5]]world.")
+    assert list(r.n.assigned_passages(parts, [], preview))[0][0] == "world."
+    assert r.plan(marked)[1]["occurrence"] == 1
+    assert r.plan("[ordinary] [[note]]")[0]["text"] == "[ordinary] [[note]]"
+    for invalid in ("[[pause:2]]", "[[pause:1]", "[[stress:word]]"):
+        try:
+            r.plan("Hello " + invalid)
+        except ValueError as error:
+            assert "Check the marker" in str(error)
+        else:
+            raise AssertionError(invalid)
     print('Export and caching tests passed')

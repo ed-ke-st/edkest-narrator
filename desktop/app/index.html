@@ -36,6 +36,14 @@
 <input id="title" placeholder="Untitled project" maxlength="100">
 <div class="rule"></div>
 <textarea id="script" aria-label="Narration script" placeholder="Write or paste your script here. Separate paragraphs with a blank line."></textarea>
+<div class="row info">
+<select id="pauseCue" aria-label="Insert or change a pause">
+<option value="">Insert pause</option><option>0.25 s</option><option>0.5 s</option><option>1 s</option>
+<option value="remove" hidden>Remove pause</option>
+</select>
+<span>Click a pause to edit it.</span>
+<button type="button" class="small" id="markerGuideButton">Marker guide</button>
+</div>
 <div class="row info"><span id="stats"></span><span id="selected">Select text to preview</span></div>
 </section>
 <section class="panel">
@@ -58,8 +66,8 @@
 <input hidden type="file" id="voiceFile" accept="audio/*,.wav,.m4a,.mp3">
 <div class="rule"></div>
 <div class="row"><label>Delivery</label><button type="button" id="reset" class="small">Reset</button></div>
-<div class="row"><span>Pace</span><output id="paceValue"></output></div><input id="pace" aria-label="Pace" type="range" min=".75" max="1.25" step=".05">
-<div class="row"><span>Paragraph pause</span><output id="pauseValue"></output></div><input id="pause" aria-label="Paragraph pause" type="range" min="0" max="2" step=".05">
+<div class="row"><span>Pace</span><output id="paceValue"></output></div><input id="pace" title="Higher values speed up speech. 1× keeps the original speed." aria-label="Pace" type="range" min=".75" max="1.25" step=".05">
+<div class="row"><span>Paragraph pause</span><output id="pauseValue"></output></div><input id="pause" title="Time between paragraphs in seconds. Marked pauses use their own duration." aria-label="Paragraph pause" type="range" min="0" max="2" step=".05">
 <div class="row"><span>Take</span><div class="counter"><button type="button" id="minus" aria-label="Previous take">−</button><b id="take"></b><button type="button" id="plus" aria-label="Next take">+</button></div></div>
 <div class="grow"></div>
 <button type="button" id="preview" class="light"><i data-icon="play"></i><span>Preview passage</span></button>
@@ -426,6 +434,16 @@
   </div>
 </dialog>
 
+<dialog id="markerGuide" aria-labelledby="markerGuideTitle">
+  <div class="row"><h2 id="markerGuideTitle">Pause markers</h2><button class="close" aria-label="Close">×</button></div>
+  <p>Paste your script or use Import to open a UTF-8 text file. Put a marker between phrases.</p>
+  <p><code>The door opened. [[pause:0.5]] Nobody was there.</code></p>
+  <p><code>[[pause:0.25]]</code> Short beat · <code>[[pause:0.5]]</code> Clear break · <code>[[pause:1]]</code> Long pause</p>
+  <p>Click a marker to change or remove it. Select both phrases and choose Preview selection. Paragraph pause leaves marked durations unchanged.</p>
+  <p>For an invalid marker, replace it with one of the three above or remove it.</p>
+  <button type="button" class="light" id="copyMarkerPrompt">Copy AI prompt</button>
+  <p class="muted-note" role="status" id="markerStatus">Paste the prompt into an AI tool and append your script.</p>
+</dialog>
 <dialog id="passageVoices" aria-labelledby="passageVoicesTitle"><div class="row"><h2 id="passageVoicesTitle">Passage voices</h2><button type="button" class="close" aria-label="Close">×</button></div><div id="passageList"></div></dialog>
 <dialog id="history" aria-labelledby="historyTitle"><div class="row"><h2 id="historyTitle">Recorded takes</h2><button type="button" class="close" aria-label="Close">×</button></div><div id="list"></div></dialog>
 <dialog id="formats" aria-labelledby="formatsTitle"><div class="row"><h2 id="formatsTitle">Export audio</h2><button type="button" class="close" aria-label="Close">×</button></div><p>Choose the format to save a copy.</p><div class="pair"><button type="button" data-format="wav" class="light">WAV · 24 kHz</button><button type="button" data-format="mp3" class="primary">MP3 · 128 kbps</button></div></dialog>

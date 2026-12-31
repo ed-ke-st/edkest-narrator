@@ -395,7 +395,7 @@ function nav(){
   $('remove').hidden=texts().length<2
 }
 function count(){
-  const el=$('script'),words=el.value.trim().split(/\s+/).filter(Boolean).length
+  const el=$('script'),words=el.value.replace(/\[\[pause:(?:0\.25|0\.5|1)\]\]/g,' ').trim().split(/\s+/).filter(Boolean).length
   $('stats').textContent=words+' words · ~'+seconds(words*60/(145*project().pace))
   const n=el.selectionEnd-el.selectionStart
   $('selected').textContent=n?n+' characters selected':'Select text to preview'
@@ -474,6 +474,41 @@ $('textFile').onchange=async e=>{
     p.previousTexts?.[p.lang]?.splice(0,1)
   }
   p.index=list.length;list.push(...chapters);draw();save()
+}
+$('markerGuideButton').onclick=()=>{$('markerGuide').showModal()}
+$('copyMarkerPrompt').onclick=async()=>{
+  try{
+    await navigator.clipboard.writeText(await api.markerPrompt())
+    $('markerStatus').textContent='Copied. Paste the prompt into an AI tool and append your script.'
+  }catch{
+    $('markerStatus').textContent='Could not copy the prompt. Try again.'
+  }
+}
+function pauseAtSelection(){
+  const el=$('script')
+  for(const match of el.value.matchAll(/\[\[pause:(?:0\.25|0\.5|1)\]\]/g)){
+    const end=match.index+match[0].length
+    if(match.index<=el.selectionStart && el.selectionEnd<=end)return [match.index,end]
+  }
+}
+function updatePauseCue(){
+  const cue=$('pauseCue'), range=pauseAtSelection()
+  cue.options[0].textContent=range?'Change pause':'Insert pause'
+  cue.options[4].hidden=!range
+  cue.disabled=!range && $('script').selectionStart!==$('script').selectionEnd
+}
+$('script').addEventListener('selectionchange',updatePauseCue)
+$('pauseCue').onchange=e=>{
+  const el=$('script'), choice=e.target.value
+  if(!choice)return
+  const range=pauseAtSelection()
+  e.target.value=''
+  if(!range && el.selectionStart!==el.selectionEnd)return
+  const value=choice==='remove'?' ':'[[pause:'+choice.split(' ')[0]+']]'
+  el.setRangeText(value,...(range||[el.selectionStart,el.selectionEnd]),'end')
+  el.focus()
+  el.dispatchEvent(new Event('input',{bubbles:true}))
+  updatePauseCue()
 }
 $('script').oninput=e=>{
   const p=project(),index=p.index
@@ -2571,10 +2606,10 @@ async function generate(mode){
   let preview
   if(mode==='preview'){
     const selected=el.value.slice(el.selectionStart,el.selectionEnd).trim()
-    const first=el.value.trim().split(/\n\s*\n/)[0]
+    const first=el.value.trim().split(/\n\s*\n/).find(part=>part.replace(/\[\[pause:(?:0\.25|0\.5|1)\]\]/g,'').trim())||''
     const text=selected||first.slice(0,280).replace(/\s+\S*$/g,m=>first.length>280?'':m)
     if(text.length>900)return problem('Choose a shorter preview of up to 900 characters.')
-    if(rules[0].length)preview={text,prefix:selected?el.value.slice(0,el.selectionStart)+el.value.slice(el.selectionStart,el.selectionEnd).match(/^\s*/)[0]:''}
+    if(rules[0].length)preview={text,prefix:selected?el.value.slice(0,el.selectionStart)+el.value.slice(el.selectionStart,el.selectionEnd).match(/^\s*/)[0]:el.value.slice(0,el.value.indexOf(first))}
     else lines=[text]
   }
   if(lines.some(t=>!t.trim()))return problem('Please enter text for each chapter you want to generate.')

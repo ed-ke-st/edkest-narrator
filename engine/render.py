@@ -24,9 +24,10 @@ def validate(job):
         raise ValueError('Voice assignments must match the chapters.')
 
 def passages(text,gap):
-    for i,para in enumerate(re.split(r'\n\s*\n',text.strip())):
-        for j,part in enumerate(n.split_text(n.clean(para))):
-            yield part, (.14 if not i and not j else (.16 if j else gap))
+    for i, paragraph in enumerate(n.marked_paragraphs(text)):
+        for text, cue in paragraph:
+            for j, part in enumerate(n.split_text(text)):
+                yield part, .16 if j else cue if cue is not None else .14 if not i else gap
 
 def plan(text):
     return [dict(text=part, occurrence=occurrence)
@@ -69,7 +70,7 @@ def run(job, factory=n.Reader):
             ref=n.digest(n.REV,'studio-v1',sample.read_bytes(),transcript,code,job['take'])
             references[voice]=(ref, sample, transcript)
     if not all(chapters):
-        raise ValueError('Choose text to preview.')
+        raise ValueError('Add words to read alongside the markers.')
     reader=None
     total=sum(map(len,chapters))
     count=0

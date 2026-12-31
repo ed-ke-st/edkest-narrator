@@ -10,7 +10,7 @@ const [dir]=await packager({
   dir:'app',out:'dist',name:'EdKest Studio',arch:'arm64',platform:'darwin',
   electronVersion:version,appVersion:'0.2.0',buildVersion:'1',appBundleId:'com.edkest.narrator.community',
   overwrite:true,prune:false,asar:true,
-  extraResource:['render.py','narrator.py','singing.py','melody.py','requirements.txt','setup.zsh'].map(f=>join(process.cwd(),'..','engine',f)),
+  extraResource:['render.py','narrator.py','singing.py','melody.py','requirements.txt','marker-prompt.txt','setup.zsh'].map(f=>join(process.cwd(),'..','engine',f)),
   extendInfo:{NSMicrophoneUsageDescription:'Record a voice sample for local narration on this Mac.'}
 });
 const appPath=join(dir,'EdKest Studio.app');

@@ -113,19 +113,33 @@ struct Adjust: View {
     let range: ClosedRange<Double>
     let step: Double
     var format = "%.2f"
+    var explanation: String?
+    @State private var showExplanation = false
 
-    init(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ step: Double, format: String = "%.2f") {
+    init(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ step: Double, format: String = "%.2f", explanation: String? = nil) {
         self.title = title
         self._value = value
         self.range = range
         self.step = step
         self.format = format
+        self.explanation = explanation
     }
 
     var body: some View {
         VStack(spacing: 5) {
             HStack {
                 Text(title).font(.system(size: 13))
+                if let explanation {
+                    Button { showExplanation.toggle() } label: {
+                        Image(systemName: "info.circle").foregroundStyle(Color.soft)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("About \(title)")
+                    .help(explanation)
+                    .popover(isPresented: $showExplanation) {
+                        Text(explanation).padding(16).frame(width: 260)
+                    }
+                }
                 Spacer()
                 Text(String(format: format, value)).font(.system(size: 12)).monospacedDigit()
                     .padding(.horizontal, 6).padding(.vertical, 3).background(Color.track, in: .rect(cornerRadius: 5))

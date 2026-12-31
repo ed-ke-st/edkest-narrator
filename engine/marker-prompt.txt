@@ -1,0 +1,6 @@
+Prepare the text below for spoken narration in its original language. Preserve every word, punctuation mark, paragraph break and existing valid marker. Add pauses sparingly between spoken phrases where a listener needs time to follow a change of thought. Use only [[pause:0.25]] for a short beat, [[pause:0.5]] for a clear break or [[pause:1]] for a long pause. Put spaces around each new marker. Avoid consecutive markers and pauses at the start or end. Leave the text alone if it already flows well. Return only the marked script, without headings, commentary or code fences.
+
+Example
+The door opened. [[pause:0.5]] Nobody was there.
+
+Text to prepare

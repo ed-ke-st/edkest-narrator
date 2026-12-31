@@ -33,7 +33,7 @@ set_key CFBundleVersion 2
 set_key CFBundleIconFile Narrator
 set_key LSMinimumSystemVersion 14.0
 set_key NSMicrophoneUsageDescription "Narrator records voice samples to use for your narration. They stay on this Mac."
-cp ../engine/{narrator.py,native_worker.py,singing.py,melody.py,requirements.txt,setup.zsh} "$new/Contents/Resources/"
+cp ../engine/{narrator.py,native_worker.py,singing.py,melody.py,requirements.txt,marker-prompt.txt,setup.zsh} "$new/Contents/Resources/"
 plutil -insert NSHighResolutionCapable -bool true "$plist"
 codesign --force --sign - "$new"
 codesign --verify --deep "$new"

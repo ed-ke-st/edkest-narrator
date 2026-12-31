@@ -653,6 +653,7 @@ enum VoiceSheet: Identifiable {
 }
 
 struct Passage: Identifiable, Hashable {
+    var gap: Double = 0
     var id: Int
     var text: String
     var occurrence: Int
@@ -2400,7 +2401,7 @@ final class Store: ObservableObject {
                 }
                 let items = event.data["passages"] as? [[String: Any]] ?? []
                 self.passages[id] = items.enumerated().map { i, item in
-                    Passage(id: i, text: item["text"] as? String ?? "",
+                    Passage(gap: item["gap"] as? Double ?? 0, id: i, text: item["text"] as? String ?? "",
                             occurrence: item["occurrence"] as? Int ?? 0,
                             file: item["file"] as? String, seconds: item["seconds"] as? Double)
                 }
