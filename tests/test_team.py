@@ -15,7 +15,7 @@ if args == ["auth", "status"]:
     sys.exit(0)
 assert args[0] == "-p" and args[args.index("--permission-mode")+1] == "dontAsk"
 assert "--no-session-persistence" in args and "--strict-mcp-config" in args
-assert "CLAUDE.md" in sys.stdin.read()
+assert ".claude/CLAUDE.md" in sys.stdin.read() and Path(".claude/CLAUDE.md").is_file()
 case = os.environ["TEST_CASE"]
 expected = {"swift-test":"Read,Glob,Grep,Bash","review":"Read,Glob,Grep",
             "swift-fix":"Read,Glob,Grep,Edit"}
@@ -45,8 +45,8 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ['PATH'],
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
     assert shutil.which('claude', path=env['PATH']) == str(mock)
-    for name in ('tools/claude.mjs', 'tools/agy.mjs', 'CLAUDE.md', '.gitignore'):
-        (repo / name).parent.mkdir(exist_ok=True)
+    for name in ('tools/claude.mjs', 'tools/agy.mjs', '.claude/CLAUDE.md', 'docs/team/TASKS.md', '.gitignore'):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / name, repo / name)
     sample = repo / 'native/Sources/Sample.swift'
     sample.parent.mkdir(parents=True)
@@ -88,6 +88,12 @@ print('{"status":"SUCCESS","response":"Mock QA"}')
     assert (task / 'report.md').read_text() == 'Mock QA'
     assert not (task / 'checkout').exists()
     invoke('review', 'review')
+    # Uncommitted task notes must not block a dispatch.
+    notes = repo / 'docs/team/TASKS.md'
+    saved = notes.read_text()
+    notes.write_text(saved + 'local note\n')
+    invoke('review', 'review')
+    notes.write_text(saved)
     invoke('swift-test', 'test')
     invoke('swift-test', 'denied', 'denied')
     invoke('review', 'bad-json', 'did not confirm')

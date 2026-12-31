@@ -1,10 +1,10 @@
 # Start the development team in VS Code
 
-Open the folder containing this file in a local VS Code window on your Mac. Use the Codex extension in local mode. If VS Code asks about workspace trust, inspect the files first. The desktop applications work without either coding assistant.
+Open the top folder of this repository in a local VS Code window on your Mac. Use the Codex extension in local mode. If VS Code asks about workspace trust, inspect the files first. The desktop applications work without either coding assistant.
 
 ## First message to Codex
 
-> Lead T01 in team mode. Read AGENTS.md and TASKS.md. You may download the build dependencies and send the source intended for public release and sanitized build diagnostics to my local Claude Code CLI for Swift testing and focused fixes. Run the other checks yourself, review any patches, independently verify both builds and update TASKS.md. Keep my private projects untouched. No microphone use, model download, GitHub push or publication.
+> Lead T01 in team mode. Read AGENTS.md and docs/team/TASKS.md. You may download the build dependencies and send the source intended for public release and sanitized build diagnostics to my local Claude Code CLI for Swift testing and focused fixes. Run the other checks yourself, review any patches, independently verify both builds and update docs/team/TASKS.md. Keep my private projects untouched. No microphone use, model download, GitHub push or publication.
 
 This message authorizes project setup downloads and scoped Claude work for T01. The first run can install Python and npm packages and build the apps. Claude Code uses your configured provider and account. A CLI call can consume quota or incur charges. If you prefer to work solo, ask Codex to do T01 without Claude.
 
@@ -14,7 +14,7 @@ Use **Terminal → Run Task → Narrator · Check this Mac**. You can also run `
 
 - Install the [Codex VS Code extension](https://developers.openai.com/codex/ide/) and sign in. Use the local checkout so the agent can run Mac tools.
 - For delegation install the [Claude Code CLI](https://code.claude.com/docs/en/setup). With Homebrew use `brew install --cask claude-code`. Run `claude auth login` if needed. No Claude desktop window or Claude extension is needed. A CLI login and a desktop login can differ.
-- Use native Node 24 with npm for the delegation helper, Electron and JS tests. Native building requires Apple command line tools. Install uv or use Python as described in README.md.
+- Use native Node 24 with npm for the delegation helper, Electron and JS tests. Native building requires Apple command line tools. Install uv or use Python as described in the [README](../../README.md).
 - If a CLI works in Terminal but not VS Code, reopen VS Code from the configured shell. Review any local permission prompt. If an account or environment blocks delegation, the native test command still works directly.
 - A Git bundle clone initially points origin at the local bundle file. Remove that local remote only when you confirm it is a file. No GitHub remote is required for T01.
 
@@ -41,7 +41,7 @@ The first priority is a passing Mac build for both clients. Voice quality and pu
 
 ## Parallel issue work
 
-Check existing issue comments and worktrees before starting. Post a claim with the scope and branch, then use an isolated checkout for each assignment. Codex reviews the patch and runs independent checks. Record results on the issue and link the PR. Use a separate closing line for each resolved issue, such as `Closes #9`. See [the team rules](AGENTS.md) for merge approval and partial fixes.
+Check existing issue comments and worktrees before starting. Post a claim with the scope and branch, then use an isolated checkout for each assignment. Codex reviews the patch and runs independent checks. Record results on the issue and link the PR. Use a separate closing line for each resolved issue, such as `Closes #9`. See [the team rules](../../AGENTS.md) for merge approval and partial fixes.
 
 Keep hands-on test builds in unique folders under `.team/eddie-builds/`. Check the local owner checklist before building or cleaning up. Preserve each linked app until the owner completes the checks or releases the build.
 
