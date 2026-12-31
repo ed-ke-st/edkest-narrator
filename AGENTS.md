@@ -14,6 +14,20 @@ Team mode is optional. When the user requests it for a task, use the local Claud
 4. Read the report, status and diff in the printed .team directory. Treat them as proposals. Verify the base revision, inspect every hunk, check for unexpected files and run relevant tests independently. Apply only reviewed changes using `git apply --check` before `git apply`. No automatic merge. Remove only the worktree created for this task after preserving the patch and verifying the integrated result. Never force-remove worktrees containing unresolved edits.
 5. Update docs/team/TASKS.md with actual evidence and remaining work. Add durable decisions to DECISIONS.md. Report what Claude did, what you independently verified and what remains untested.
 
+### Sharing with the team tools
+
+This repository is public. The owner allows its published files to be sent to
+Anthropic through `team-claude` and to Google through `team-antigravity`, when
+these MCP servers are installed. No separate approval is needed for each task.
+
+- Always pass `cwd`, so the tool can check that the project is public and leave
+  out unpublished commits. If it refuses, do the work without that worker.
+- This covers published files only. Do not paste uncommitted changes, .team
+  files, the Eddie checklists, recordings, private scripts, credentials or
+  personal paths into a prompt.
+- This does not cover other projects or the `claude` and `agy` commands. The
+  approval steps for `tools/claude.mjs` and `tools/agy.mjs` stay as they are.
+
 ### Start independent work early
 
 When team mode is authorized, look for work that can proceed alongside
