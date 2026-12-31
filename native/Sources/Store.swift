@@ -721,6 +721,8 @@ final class Store: ObservableObject {
     private var planTasks: [UUID: Task<Void, Never>] = [:]
     private var planNumber: [UUID: Int] = [:]
     private var planned: [UUID: Int] = [:]
+    /// Only the newest request to listen may put its audio in the player.
+    private var listenNumber = 0
     private var loadingFromDisk = false
     private var activity: NSObjectProtocol?
 
@@ -2428,6 +2430,7 @@ final class Store: ObservableObject {
             return
         }
         player.stop()
+        listenNumber += 1
         job = Job(projectID: project.id, title: title, total: max(total, 1))
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled], reason: "Generating narration")
@@ -2462,8 +2465,9 @@ final class Store: ObservableObject {
             problem = "Fill in or remove empty chapters first."
             return
         }
+        let inputs = audioInputs(project, scope)
         start(project, body(project, scope), title: name(project, scope), total: passages(scope).count, then: { [weak self] in
-            self?.load(project, scope, play: false)
+            self?.listen(project, scope, inputs: inputs, play: false)
         })
     }
 
@@ -2500,8 +2504,9 @@ final class Store: ObservableObject {
             body["text"] = text
             body["ending"] = false
         }
+        let inputs = audioInputs(project, .chapter)
         start(project, body, title: "Preview", total: 1, then: { [weak self] in
-            self?.listen(project, body, title: "Preview", play: true)
+            self?.listen(project, .chapter, inputs: inputs, preview: body, play: true)
         })
     }
 
@@ -2578,16 +2583,64 @@ final class Store: ObservableObject {
         }
     }
 
-    private func listen(_ project: Project, _ body: [String: Any], title: String, play: Bool) {
-        player.stop()
-        let code = project.language.uppercased()
-        export(project, body, title: title, to: cache.appending(path: "app-preview.wav")) { [weak self] url in
-            self?.player.load(url, key: "joined", title: title, detail: "\(project.displayTitle) · \(code)", play: play)
+    /// Everything that decides how passages sound. Pace and pauses are applied on export, so they're left out.
+    /// Planning may renumber or reorder voice rules without changing the audio, so their order is ignored.
+    private func audioInputs(_ project: Project, _ scope: Scope) -> NSDictionary {
+        var out = request(project)
+        out["defaultVoiceID"] = project.voiceID?.uuidString
+        var voiceIDs = [project.voiceID]
+        out["chapters"] = (scope == .chapter ? [project.chapter] : project.chapters).map { chapter -> [String: Any] in
+            let rules = (chapter.assignments ?? []).sorted { ($0.text, $0.occurrence) < ($1.text, $1.occurrence) }
+            voiceIDs += rules.map { rule -> UUID? in rule.voiceID }
+            return ["id": chapter.id.uuidString, "text": chapter.text, "ending": project.ends(chapter),
+                    "rules": rules.map { rule -> [Any] in
+                        [rule.text, rule.occurrence, rule.take, voice(rule.voiceID)?.text ?? "", rule.voiceID.uuidString]
+                    }]
+        }
+        // A trimmed or replaced recording can keep its file name.
+        out["recordings"] = voiceIDs.map { id -> Any in
+            guard let voice = voice(id),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: audio(of: voice).path),
+                  let modified = attributes[.modificationDate] as? Date else { return NSNull() }
+            return modified
+        }
+        return out as NSDictionary
+    }
+
+    /// The project as it is now, if it's still on screen and its audio still matches `inputs`.
+    private func compatible(_ project: Project, _ scope: Scope, _ inputs: NSDictionary) -> Project? {
+        guard currentID == project.id else { return nil }
+        let now = current
+        guard now.language == project.language, scope == .project || now.chapter.id == project.chapter.id,
+              audioInputs(now, scope) == inputs else { return nil }
+        return now
+    }
+
+    /// Joins saved passages and puts them in the player, unless they're out of date or something else is playing.
+    private func listen(_ project: Project, _ scope: Scope, inputs: NSDictionary,
+                        preview: [String: Any]? = nil, play: Bool) {
+        listenNumber += 1
+        let number = listenNumber
+        guard let now = compatible(project, scope, inputs), !player.playing else { return }
+        // The export overwrites the file behind this key.
+        if player.key == "joined" { player.stop() }
+        let title = preview == nil ? name(now, scope) : "Preview"
+        let code = now.language.uppercased()
+        export(now, preview ?? body(now, scope), title: title, to: cache.appending(path: "app-preview.wav")) { [weak self] url in
+            guard let self, self.listenNumber == number,
+                  let latest = self.compatible(project, scope, inputs) else { return }
+            if latest.speed != now.speed || latest.pauses != now.pauses {
+                self.listen(project, scope, inputs: inputs, preview: preview, play: play)
+                return
+            }
+            guard !self.player.playing else { return }
+            self.player.load(url, key: "joined", title: title, detail: "\(latest.displayTitle) · \(code)", play: play)
         }
     }
 
     func load(_ project: Project, _ scope: Scope, play: Bool) {
-        listen(project, body(project, scope), title: name(project, scope), play: play)
+        player.stop()
+        listen(project, scope, inputs: audioInputs(project, scope), play: play)
     }
 
     func exportFile(_ scope: Scope, type: String) {
