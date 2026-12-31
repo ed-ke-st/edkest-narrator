@@ -532,7 +532,7 @@ $('passages').onclick=async()=>{
     save()
   }
   const rows=result.passages.map(({text,occurrence},i)=>{
-    const row=document.createElement('label')
+    const row=document.createElement('div')
     const select=document.createElement('select')
     select.setAttribute('aria-label','Voice for passage '+(i+1))
     select.append(new Option('Default · '+sample().name,''))
@@ -546,7 +546,22 @@ $('passages').onclick=async()=>{
       chapters[index]=next
       save()
     }
-    row.append(text,select)
+    const actions=document.createElement('div')
+    actions.className='pair'
+    for(const format of ['wav','mp3']){
+      const button=document.createElement('button')
+      button.type='button'
+      button.className='small'
+      button.textContent=format.toUpperCase()
+      button.setAttribute('aria-label','Export passage '+(i+1)+' as '+button.textContent)
+      button.onclick=()=>{
+        if(busy||project()!==p||p.index!==index||p.lang!==lang||texts()[index]!==text)return
+        $('passageVoices').close()
+        generate('passage',{onlyIndex:i,format})
+      }
+      actions.append(button)
+    }
+    row.append(text,select,actions)
     return row
   })
   $('passageList').replaceChildren(...rows)
@@ -2597,7 +2612,7 @@ async function loadTake(t){
   setStatus(t.title||'Untitled',t.lang.toUpperCase()+' · '+t.mode+' · Take '+t.take+' · '+seconds(t.seconds))
   running(false)
 }
-async function generate(mode){
+async function generate(mode,passage){
   if(busy)return
   if(!sample())return modal('record')
   const p=project(),el=$('script')
@@ -2622,11 +2637,18 @@ async function generate(mode){
     spec.transcripts=Object.fromEntries(data.voices.filter(voice=>assigned.has(voice.id)).map(voice=>[voice.id,voice.text]))
     if(preview)spec.preview=preview
   }
-  $('player').pause();ref.pause();stopTrimAudio();current=null;running(true)
+  if(passage)Object.assign(spec,passage)
+  $('player').pause();ref.pause();stopTrimAudio()
+  if(!passage)current=null
+  running(true)
   $('progress').removeAttribute('value')
   setStatus('Preparing the local voice…',p.title+' · '+p.lang.toUpperCase()+' · '+mode)
   try{
     const folder=await api.start(spec)
+    if(passage){
+      setStatus(folder?'Passage exported':'Export cancelled',p.title)
+      return
+    }
     if(!folder){setStatus('Reading stopped','Completed passages are saved');return}
     await loadTake((await api.history()).find(x=>x.folder===folder))
   }catch(e){setStatus('Reading interrupted','Check the message and try again');problem(e)}

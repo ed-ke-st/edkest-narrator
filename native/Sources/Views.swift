@@ -648,6 +648,16 @@ struct PassageRow: View {
                     Button("Generate") { store.generate(passage: passage) }
                 } else {
                     Button("New take") { store.retake(passage) }.help("Read this passage again. Earlier takes are kept.")
+                    Menu {
+                        Button("Export WAV…") { store.exportFile(.chapter, type: "wav", passage: passage) }
+                        Button("Export MP3…") { store.exportFile(.chapter, type: "mp3", passage: passage) }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("Export passage \(passage.id + 1)")
+                    .help("Export this passage")
+                    .disabled(store.exporting)
                 }
             }
             .buttonStyle(Outlined(height: 28)).disabled(store.job != nil)

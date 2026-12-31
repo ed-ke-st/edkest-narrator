@@ -2644,10 +2644,16 @@ final class Store: ObservableObject {
         listen(project, scope, inputs: audioInputs(project, scope), play: play)
     }
 
-    func exportFile(_ scope: Scope, type: String) {
+    func exportFile(_ scope: Scope, type: String, passage: Passage? = nil) {
         guard let root else { return }
         let project = current
-        let title = name(project, scope)
+        var title = name(project, scope)
+        var request = body(project, scope)
+        if let passage {
+            guard scope == .chapter, passages(.chapter).contains(passage), passage.file != nil else { return }
+            title += " · Passage \(passage.id + 1)"
+            request["onlyIndex"] = passage.id
+        }
         let output = root.appending(path: "Output")
         try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let panel = NSSavePanel()
@@ -2656,7 +2662,7 @@ final class Store: ObservableObject {
         panel.nameFieldStringValue = file.replacingOccurrences(of: "[/:]", with: "-", options: .regularExpression) + "." + type
         panel.allowedContentTypes = [type == "mp3" ? .mp3 : .wav]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        export(project, body(project, scope), title: title, to: url) {
+        export(project, request, title: title, to: url) {
             NSWorkspace.shared.activateFileViewerSelecting([$0])
         }
     }

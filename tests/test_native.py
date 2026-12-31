@@ -85,6 +85,13 @@ def run():
         assert ask("generate", onlyIndex=1, **mixed)[-1]["event"] == "done"
         new = ask("plan", **mixed)[-1]["passages"]
         assert pair[0]["file"] == new[0]["file"] and pair[1]["file"] != new[1]["file"]
+        partial = dict(mixed, text=mixed["text"]+"\n\nUnfinished.")
+        assert ask("export", path=str(tmp/"single.wav"), onlyIndex=1, **partial)[-1]["event"] == "done"
+        assert np.array_equal(narrator.read_wav(tmp/"single.wav"), narrator.read_wav(new[1]["file"]))
+        assert ask("export", path=str(tmp/"single.mp3"), onlyIndex=1, speed=1.25, **partial)[-1]["event"] == "done"
+        assert (tmp/"single.mp3").stat().st_size > 1000
+        for index in (-1, 2, 3):
+            assert ask("export", path=str(tmp/"bad.wav"), onlyIndex=index, **partial)[-1]["event"] == "error"
         revised = dict(mixed, previousText=mixed["text"], text=line+"\n\nRewritten line.")
         changed = ask("plan", **revised)[-1]
         assert changed["assignments"][0]["text"] == "Rewritten line."

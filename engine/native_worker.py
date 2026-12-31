@@ -227,6 +227,12 @@ def op_generate(req):
 
 def op_export(req):
     passages = passages_of(req)
+    single = "onlyIndex" in req
+    if single:
+        index = req["onlyIndex"]
+        if type(index) is not int or not 0 <= index < len(passages):
+            raise ValueError("Choose a passage in this chapter.")
+        passages = [passages[index]]
     if not passages:
         raise ValueError("Generate the audio first.")
     opts = options(req)
@@ -241,9 +247,11 @@ def op_export(req):
             path, _ = passage_file(refkey, req["language"], text, opts, variant)
             if not saved(path):
                 raise ValueError("Some passages haven't been generated yet.")
-            yield np.zeros(round(n.RATE * gap * pauses * speed), np.float32)
+            if not single:
+                yield np.zeros(round(n.RATE * gap * pauses * speed), np.float32)
             yield n.read_wav(path)
-        yield np.zeros(round(n.RATE * .85 * speed), np.float32)
+        if not single:
+            yield np.zeros(round(n.RATE * .85 * speed), np.float32)
 
     dest = Path(req["path"])
     if dest.suffix.lower() not in (".mp3",".wav"):

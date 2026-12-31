@@ -75,4 +75,15 @@ with tempfile.TemporaryDirectory() as d:
             assert "Check the marker" in str(error)
         else:
             raise AssertionError(invalid)
+    # Export only the second occurrence, even with an uncached neighbor.
+    task.update(mode='passage',id='1800000000009',texts=[chapter+'\n\nUnfinished.'],
+                previousTexts=[None],onlyIndex=1,destination=str(base/'single.wav'))
+    history = set(r.OUT.iterdir())
+    r.run(task,Tone)
+    assert len(calls)==7 and set(r.OUT.iterdir())==history
+    np.testing.assert_allclose(r.n.read_wav(base/'single.wav'),first[62160:110160],atol=1/32768)
+    task.update(destination=str(base/'single.mp3'),pace=1.25,take=99)
+    r.run(task,Tone)
+    assert calls[7:]==[line] and set(r.OUT.iterdir())==history
+    r.n.ffmpeg('-i',base/'single.mp3','-map','0:a','-f','null','-')
     print('Export and caching tests passed')
