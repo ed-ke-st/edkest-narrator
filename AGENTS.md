@@ -1,6 +1,6 @@
 # EdKest Narrator | Codex lead
 
-Work locally in the repository opened in VS Code. Start with TASKS.md, DECISIONS.md and docs/engine.md. The project owner sets product direction. Codex owns integration, the shared Python engine, CLI, Electron, packaging and final verification. The default macOS app is SwiftUI. Keep both clients usable.
+Work locally in the repository opened in VS Code. Start with TASKS.md, DECISIONS.md and docs/engine.md. The project owner sets product direction. Codex owns integration, the shared Python engine, CLI, Electron, packaging and final verification. Prioritize SwiftUI Narrator for new work. Studio feature work and hands-on testing are on hold until Eddie resumes them. Keep both clients usable.
 
 ## Team mode
 
@@ -28,11 +28,11 @@ assignment, dispatch it in the first work pass and keep working while it runs.
 
 ### Hands-on checks for Eddie
 
-Before any build, install or cleanup, check the primary EDDIE-TO-DO.md and active assignments for reserved builds. When requesting hands-on testing, copy the verified app bundles into a fresh, unique directory under .team/eddie-builds/ outside build outputs and disposable worktrees. Record the exact paths, source revision and any local changes in the checklist. Verify the copied bundles before handing them over.
+Before any build, install or cleanup, check both Eddie checklists and active assignments for reserved builds. When requesting hands-on testing, copy the verified app bundles into a fresh, unique directory under .team/eddie-builds/ outside build outputs and disposable worktrees. Record the exact paths, source revision and any local changes in the checklist. Verify the copied bundles before handing them over.
 
 Keep each test build available at its original path until Eddie checks off every linked item or explicitly releases it. Never overwrite, rebuild in place, move, modify or delete a reserved build, including through cleanup of a parent directory. Use a separate output directory or worktree for subsequent builds. For a retest, give the new build a distinct path and checklist entry and preserve the earlier build and feedback. If the reservation status is unclear, treat the build as reserved.
 
-Read EDDIE-TO-DO.md before starting work and follow up on Eddie's feedback for the assigned issue. Add a checkbox only when a check needs Eddie's judgment, hardware or access. Include the issue or PR, app and build, steps and expected result. Keep recordings and personal details out of the file.
+Read EDDIE-TO-DO.md for Narrator and EDDIE-TO-DO-ELECTRON.md for Studio before starting work and follow up on Eddie's feedback for the assigned issue. Add a checkbox only when a check needs Eddie's judgment, hardware or access. Include the issue or PR, app and build, steps and expected result. Keep recordings and personal details out of the file.
 
 Eddie owns the checkmarks and comments. Preserve both. Treat an unchecked item with feedback as a report to investigate. Reproduce it where possible, fix it within scope and add a dated reply with the result and any retest needed. Never mark a check complete for Eddie or treat a checkmark as merge approval.
 
@@ -94,6 +94,14 @@ decisions, integration and final verification.
 
 When the user authorizes Antigravity for team mode,
 Codex may delegate suitable tasks through the local CLI.
+
+Before launching `node tools/agy.mjs review`, request per-command approval
+in the Codex command runner for that exact invocation outside the Codex
+sandbox. The helper's Antigravity process inherits the approved runner
+context. Keep Antigravity's `--sandbox` enabled and the session sandbox
+settings unchanged. If approval is unavailable or denied, report a runner
+permission block and continue with other work. Approval for a smoke test
+applies only to that smoke test.
 
 Check availability using:
 

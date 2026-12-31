@@ -1,5 +1,39 @@
 # Current work
 
+## 31 Dec · Native testing follow-up
+
+Studio is on hold. Eddie checked off native #18, #19, #20, #25, #10 grid retest and #11 melody checks. The installed-runtime shortcut passed. Fresh setup, humming and keyboard review, combined melody and split-note listening remain. Added steps and a #11 confirmation retest in EDDIE-TO-DO.md. Local codex/11-confirmation at 257b6ef adds a default Cancel choice before replacing notes. Native smoke, package and copied signature passed. Live confirmation pending.
+
+## 31 Dec · Native first
+
+Prioritize SwiftUI Narrator. Eddie’s native checklist is EDDIE-TO-DO.md and Studio’s is EDDIE-TO-DO-ELECTRON.md. Check both for reserved builds. Eddie reported that the native prompt copied successfully and #25 used the new speed and offered Generate after editing. Studio’s #20 copy action failed and remains open for later follow-up.
+
+## 30 Dec · #19, #20 and #25
+
+Claude Code produced a playback guard on 257b6ef. Codex added explicit voice identity after the isolated compatibility check failed for unresolved voice IDs. The rerun accepted timing changes and rejected stale text, voice, take, delivery, chapter and project inputs. Native checks passed. Antigravity reviewed Studio marker handling on 2bcf58a with no edits. Codex implemented the guide and bundled prompt for both apps, fixed adjacent-marker previews and standalone pauses, and added malformed marker checks. Portable tests, native smoke, both packages and copied signatures passed. Reproduced the separate voice assignment issue #26. Local uncommitted branches codex/19-guide and codex/25-playback. Hands-on checks in EDDIE-TO-DO.md.
+
+## 30 Dec · #24 and #18
+
+Claude Code produced the setup guard. Codex reviewed and applied its patch in codex/24-setup. Native checks passed and a standalone Swift test returned exactly one immediate error before setup. Antigravity reviewed Studio export in plan mode, with an empty patch and status. Report in .team/export-qa-review/. Codex implemented single-passage export on codex/18-export, preserving the native passage take and Studio project take. Portable checks, native smoke and both packages passed. Synthetic tests checked repeated lines, unfinished neighbors, WAV, MP3 and Studio history. Both branches start at 257b6ef and have uncommitted changes. Verified copies and listening checks in EDDIE-TO-DO.md.
+
+## 30 Dec · Narrator first-run QA
+
+Antigravity returned SUCCESS via the individually approved review helper with its sandbox enabled. Public source at 257b6ef, detached prompt-only checkpoint 02b7fdd. Saved report and evidence in .team/first-run-qa-review/. Worker status and patch empty. Codex checked the source paths for delayed cancellation during model loading, pre-setup voice analysis with no engine and stale playback after editing during generation. These are source findings pending live verification. Added the per-command approval rule to AGENTS.md.
+
+## 30 Dec · Narration backlog
+
+Opened #18–23 and linked them in EDDIE-TO-DO.md. The import guide and copyable prompt depend on the pause prototype. Test stress and length before adding them to the guide, prompt or word editor. Single-passage export and style presets can proceed independently.
+
+## 30 Dec · #10 and #8 hands-on feedback
+
+Local codex/10-grid-feedback at 257b6ef. Refined isolated attacks, added roll timing labels and Studio singer confirmation. Actual drifting WAV through FFmpeg gave 0.25 ms maximum import error including extrapolation and sample-accurate Update tempo. Simulated cancellation passed for all three singer choices. Portable and native checks, both builds and copied signatures passed. Playback and confirmation retests in EDDIE-TO-DO.md. Eddie checked off #8, #13 capture, #15 Studio selection and tempo controls. No merge or publication.
+
+## 30 Dec · Narration controls and singing reviews
+
+Local codex/narration-cues worktree at 257b6ef. Added info buttons, pause markers and planned gap display in Narrator, and pause editing and slider help in Studio. Portable checks, native smoke tests, both packages and copied signatures passed. Checked all three durations, marker-only input and repeated passage previews with assigned voices. Listening and editor interaction remain on EDDIE-TO-DO.md.
+
+Claude Code reviewed #13. Confirmed whole-song replacement and full lyric input on a single-phrase fit in Store.swift. Antigravity #15 stopped on headless command permissions. Codex checked Studio input handling, visible checkbox ranges and focus after Assign by reading source. Both issues updated. No singing edits.
+
 ## T01 · Validate both clients on this Mac
 
 ### Local verification · 2026-12-29
