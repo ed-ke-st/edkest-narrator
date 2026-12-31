@@ -74,7 +74,7 @@ Started on clean main at f5e54ef16614412b287a5f16c6f29da1cd492286. Both apps reb
 
 ## T03 · Prepare the release
 
-- [ ] Work through [the release checklist](docs/release.md). Separate source readiness from a signed standalone download. Ask the owner before publishing.
+- [ ] Work through [the release checklist](../release.md). Separate source readiness from a signed standalone download. Ask the owner before publishing.
 
 ## Team integration · 2026-12-30
 
