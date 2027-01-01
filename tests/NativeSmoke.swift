@@ -217,6 +217,23 @@ struct NativeSmoke {
         let reassigned = assignAndMoveClip([c1, c2, c3], clipID: c3.id, toSingerID: singerB, beforeClipID: c2.id)
         precondition(reassigned.map(\.id) == [c1.id, c3.id, c2.id])
         precondition(clips(forSinger: singerB, in: reassigned).map(\.id) == [c3.id])
+        // A reordered clip list survives reload; libraries without an order file stay chronological.
+        var oldest = c1, middle = c2, newest = c3
+        oldest.created = Date(timeIntervalSince1970: 1)
+        middle.created = Date(timeIntervalSince1970: 2)
+        newest.created = Date(timeIntervalSince1970: 3)
+        let onDisk = [newest, oldest, middle]
+        precondition(orderedSingingClips(onDisk, savedIDs: []).map(\.id) == [c1.id, c2.id, c3.id])
+        let moved = assignAndMoveClip([oldest, middle, newest], clipID: c3.id, toSingerID: singerA, beforeClipID: c1.id)
+        let orderURL = tmp.appending(path: "ClipOrder.json")
+        try writeJSONWithBackup(JSONEncoder().encode(moved.map(\.id)), to: orderURL)
+        let savedOrder = loadJSONWithRecovery([UUID].self, from: orderURL, quarantineDir: quarantine).value ?? []
+        let reopened = orderedSingingClips([middle, moved[0], oldest], savedIDs: savedOrder)
+        precondition(reopened.map(\.id) == [c3.id, c1.id, c2.id])
+        precondition(reopened[0].singerID == singerA && reopened.map(\.created) == [newest.created, oldest.created, middle.created])
+        // Stale and repeated IDs are ignored; unlisted clips follow chronologically.
+        let partial = orderedSingingClips(onDisk, savedIDs: [UUID(), c2.id, c2.id])
+        precondition(partial.map(\.id) == [c2.id, c1.id, c3.id])
         let pA = SongPhrase(notes: [
             SongNote(beat: 0, beats: 1, midi: 60, lyric: "one"),
             SongNote(beat: 1, beats: 0.5, midi: 62, lyric: "two"),
@@ -247,6 +264,19 @@ struct NativeSmoke {
         precondition(combinedBefore.count == 1 && !combinedBefore[0].hasReading)
         let combinedAfter = combinedSingers(voices: [promotedVoice], custom: [customSinger])
         precondition(combinedAfter.count == 1 && combinedAfter[0].hasReading && combinedAfter[0].id == customSinger.id)
+        // Score JSON import resolves clip-only profiles (default and phrase) and keeps legacy references.
+        let phraseSinger = SingerProfile(name: "Phrase Singer")
+        let legacyClip = SingingClip(name: "Legacy Clip", lyric: "lo", file: "lo.wav")
+        let imported = { (reference: String?) in
+            importedSingerID(reference, voices: [], profiles: [customSinger, phraseSinger], clips: [legacyClip])
+        }
+        precondition(imported(customSinger.id.uuidString) == customSinger.id) // default voice
+        precondition(imported(phraseSinger.id.uuidString) == phraseSinger.id) // explicit phrase voice
+        precondition(importedSingerID(promotedVoice.id.uuidString, voices: [promotedVoice], profiles: [], clips: []) == promotedVoice.id)
+        precondition(imported(legacyClip.id.uuidString) == legacyClip.id)
+        precondition(imported("Legacy Clip") == legacyClip.id && imported("lo") == legacyClip.id)
+        precondition(imported("legacy clip") == nil && imported("Phrase Singer") == nil)
+        precondition(imported(UUID().uuidString) == nil && imported("default") == nil && imported(nil) == nil)
         // Karaoke grading with synthetic tones; no microphone.
         let sung = { (hz: Double, seconds: Double) -> [Float] in (0..<Int(48000 * seconds)).map { Float(0.3 * sin(2 * .pi * hz * Double($0) / 48000)) } }
         precondition(gradeTake(sung(261.63, 2), rate: 48000, target: 60, tolerance: 60).passed)
@@ -271,6 +301,66 @@ struct NativeSmoke {
 
         precondition(readingSamplePrompts.count >= 2 && !readingSamplePrompts[0].text.isEmpty && !readingSamplePrompts[1].text.isEmpty)
         precondition(newSingerSentinelID != customSinger.id)
+
+        // Menu commands, deletion eligibility and which playback a deletion stops.
+        precondition(narrationCommandsEnabled(ready: true, mode: .narration))
+        precondition(!narrationCommandsEnabled(ready: false, mode: .narration))
+        precondition(!narrationCommandsEnabled(ready: true, mode: .singing))
+        precondition(projectDeletionAllowed(book.id, jobProjectID: nil, exporting: false))
+        precondition(projectDeletionAllowed(book.id, jobProjectID: UUID(), exporting: false))
+        precondition(!projectDeletionAllowed(book.id, jobProjectID: book.id, exporting: false))
+        precondition(!projectDeletionAllowed(book.id, jobProjectID: nil, exporting: true))
+        precondition(songDeletionAllowed(singingBusy: false, exporting: false))
+        precondition(!songDeletionAllowed(singingBusy: true, exporting: false))
+        precondition(!songDeletionAllowed(singingBusy: false, exporting: true))
+        let joined = JoinedAudio(projectID: book.id, chapterIDs: [first.id])
+        precondition(narrationPlayback("\(first.id)-0", joined: nil, uses: [first.id]))
+        precondition(!narrationPlayback("\(second.id)-0", joined: joined, uses: [first.id]))
+        precondition(narrationPlayback("joined", joined: joined, uses: [first.id]))
+        precondition(!narrationPlayback("joined", joined: joined, uses: [second.id]))
+        precondition(!narrationPlayback("joined", joined: nil, uses: [first.id]))
+        precondition(!narrationPlayback("voice-\(first.id)", joined: joined, uses: [first.id]))
+        let both = ["en": [first, second]]
+        precondition(!playingEditionsChanged(from: both, to: ["en": [first]], playing: [first.id]))
+        precondition(playingEditionsChanged(from: both, to: ["en": [second]], playing: [first.id]))
+        precondition(playingEditionsChanged(from: both, to: ["en": [first]], playing: [first.id, second.id]))
+        precondition(playingEditionsChanged(from: ["en": [first]], to: both, playing: [first.id]))
+        for key in ["sing-mix-", "sing-vocal-", "roll-mix-", "roll-backing-", "melody-tone-", "backing-"] {
+            precondition(songPlaybackUses("\(key)\(song.id)", songID: song.id))
+            precondition(!songPlaybackUses("\(key)\(drifting.id)", songID: song.id))
+        }
+        precondition(songPlaybackUses("backing-\(song.id)-original", songID: song.id))
+        precondition(!songPlaybackUses("clip-\(clip.id)", songID: song.id) && !songPlaybackUses("joined", songID: song.id))
+        // Narration inspector actions, shared by its expanded and collapsed forms.
+        let opening = Passage(id: 0, text: "Opening.", occurrence: 0)
+        var rendered = opening
+        rendered.file = "take.wav"
+        // Default arguments cannot capture locals, so nil stands for the opening passage.
+        func inspector(whole: Bool = false, selected: String = "", chapter: [Passage]? = nil,
+                       scope: [Passage]? = nil, complete: Bool = false, busy: Bool = false) -> NarrationActions {
+            NarrationActions(wholeProject: whole, selected: selected, chapterPassages: chapter ?? [opening],
+                             scopePassages: scope ?? [opening], complete: complete, busy: busy)
+        }
+        let fresh = inspector()
+        precondition(fresh.scope == .chapter && fresh.previewText == "Opening." && fresh.previewLabel == "Preview passage")
+        precondition(fresh.primaryLabel == "Generate chapter" && fresh.primarySymbol == "waveform")
+        precondition(!fresh.previewDisabled && !fresh.primaryDisabled)
+        let selection = inspector(whole: true, selected: "Picked.", scope: [rendered, opening])
+        precondition(selection.scope == .project && selection.previewText == "Picked.")
+        precondition(selection.previewLabel == "Preview selection" && selection.primaryLabel == "Finish project")
+        let finished = inspector(scope: [rendered], complete: true)
+        precondition(finished.primaryLabel == "Play chapter" && finished.primarySymbol == "play.fill")
+        let working = inspector(busy: true)
+        precondition(working.previewDisabled && working.primaryDisabled)
+        let empty = inspector(chapter: [], scope: [])
+        precondition(empty.previewDisabled && empty.primaryDisabled)
+        // Render mix needs a backing track and at least one clip or voice.
+        precondition(!canRenderMix(busy: false, exporting: false, hasBacking: true, hasClips: false, hasVoices: false))
+        precondition(canRenderMix(busy: false, exporting: false, hasBacking: true, hasClips: true, hasVoices: false))
+        precondition(canRenderMix(busy: false, exporting: false, hasBacking: true, hasClips: false, hasVoices: true))
+        precondition(!canRenderMix(busy: false, exporting: false, hasBacking: false, hasClips: true, hasVoices: true))
+        precondition(!canRenderMix(busy: true, exporting: false, hasBacking: true, hasClips: true, hasVoices: true))
+        precondition(!canRenderMix(busy: false, exporting: true, hasBacking: true, hasClips: true, hasVoices: true))
         print("Native chapter names, language switching, ending, singing models, trimAudio, recovery, SeedVCConfig, guided packs, grouping/drag helpers, singer profiles and project persistence passed.")
     }
 }
