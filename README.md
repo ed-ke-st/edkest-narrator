@@ -115,4 +115,11 @@ Read the [contribution guide](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUC
 
 Run `zsh tools/doctor.zsh` for preflight, `zsh tools/check.zsh` for portable tests and `zsh tools/native-check.zsh` for native smoke tests and packaging. For a Studio build without launching it, run `EDKEST_NO_OPEN=1 zsh Install.command electron`. The portable suite uses Node 24, Python 3.12, NumPy, Pyphen and FFmpeg or imageio-ffmpeg. The synthetic tests cover timing and file handling. Check microphone capture and voice quality on a Mac with real recordings.
 
+## Team credits
+
+- **Edward Stewart** leads the project, sets product direction and tests the apps on Mac.
+- **OpenAI Codex** integrates changes, maintains the shared engine and verifies builds and tests.
+- **Claude Code** develops and reviews SwiftUI features for Narrator.
+- **Google Antigravity** independently reviews usability, implementation and test coverage.
+
 The original project source and documentation are available under the [MIT License](LICENSE). Model weights and third-party binaries are acquired separately under their own terms.
