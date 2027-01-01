@@ -62,6 +62,8 @@ Update the issue when work is ready for review, blocked or handed off. Document 
 
 In the PR description, use a separate `Closes #<number>` line for each issue fully resolved by the PR. Use `Refs #<number>` for partial work or dependencies. Verify the closing links before merging into the default branch and confirm the issues closed after merge.
 
+Before every merge to main, compare README.md with the changed behavior, commands, requirements and limitations. Update it in the PR when needed. Add user-visible changes under Unreleased in CHANGELOG.md. Record the documentation review in the PR, including why an update was unnecessary. After merging, verify the published README against the merged change and check the main workflow. If anything is stale, prepare a follow-up PR.
+
 Codex coordinates the owner, Claude Code and Antigravity. Before dispatch, record the issue, worker, base SHA, checkout, branch, allowed files, dependencies and acceptance checks in a local .team assignment record. Check git worktree list and active assignments. Reserve disjoint files even across branches. If two issues need the same file, agree on the interface and sequence the edits. Workers report blockers to Codex and leave shared task notes to Codex.
 
 Use one fresh worktree per implementation. Keep the primary checkout for the owner. For a PR assignment, Codex creates a unique branch such as claude/13-hum or agy/8-studio from the reviewed base. Use the same isolation for Codex changes. Never switch branches, clean, restore, stash, rebase or remove another person's checkout. Stop editing and report unexpected changes. Keep build outputs separate and serialize checks that share resources.
