@@ -25,8 +25,9 @@ This is early software, shared while it still has rough edges. Expect bugs.
 - **Microphone features need more real-world testing**, especially humming a melody, karaoke recording and phone import, and Bluetooth headphones.
 - **Not built yet:** fitting hummed lyrics line by line, taking a melody from a song that already has vocals, and a stronger pitch tracker for noisy guides.
 - **No ready-made download.** You build the apps from source.
+- **Some hands-on checks are unfinished**, including a clean Mac setup, speech in every offered language and VoiceOver. The [release checklist](docs/release.md) shows what has been checked and what is left.
 
-See the [changelog](CHANGELOG.md), [open issues](https://github.com/ed-ke-st/edkest-narrator/issues) and [release checklist](docs/release.md). [Bug reports](https://github.com/ed-ke-st/edkest-narrator/issues/new?template=bug_report.yml) are welcome. Please leave recordings and private scripts out of them.
+See the [changelog](CHANGELOG.md) and [open issues](https://github.com/ed-ke-st/edkest-narrator/issues). [Bug reports](https://github.com/ed-ke-st/edkest-narrator/issues/new?template=bug_report.yml) are welcome. Please leave recordings and private scripts out of them.
 
 ## Choose an app
 
