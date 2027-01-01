@@ -6,5 +6,5 @@ imageio-ffmpeg==0.8.2
 pyphen==0.19.0
 huggingface-hub==2.8.0
 safetensors==0.8.0
-tokenizers==0.23.3
+tokenizers==1.0.1
 transformers==5.27.1
