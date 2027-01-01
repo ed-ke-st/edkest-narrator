@@ -23,6 +23,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Check local links in the README, changelog and community policies
+        run: python tools/check-docs.py
       - run: python -m pip install numpy imageio-ffmpeg==0.8.2 pyphen==0.17.2
       - run: bash tests/check.sh
   mac-build:

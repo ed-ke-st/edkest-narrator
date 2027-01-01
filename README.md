@@ -2,13 +2,11 @@
 
 Your words. Your voice. Your machine.
 
-An open-source desktop application for local AI voice cloning and narration. Record a short sample, paste your text and generate speech in your own voice.
+EdKest Narrator is an open-source voice cloning and narration editor for Apple silicon Macs. Record a short sample, enter its transcript and paste a script. Qwen3-TTS runs locally through MLX Audio. Both desktop apps can also arrange a vocal melody over a backing track.
 
 No subscriptions. No generation credits. No uploading your voice to somebody else's server.
 
 Record a few sentences. Paste a chapter. If the last line of a joke lands badly, give just that passage another take.
-
-EdKest Narrator is a local voice cloning and narration editor for Apple silicon Macs. It uses Qwen3-TTS through MLX Audio. You provide a reference recording, the words you spoke and the script you want read aloud. Both desktop apps can also arrange a vocal melody over a backing track. No Claude, ChatGPT, API key or speech subscription is required.
 
 **Source alpha for macOS 14 or newer.** This repository contains two desktop apps and a command-line tool. Building from source needs developer tools. A standalone notarized download is still on the [release checklist](docs/release.md).
 
@@ -28,7 +26,7 @@ This is early software, shared while it still has rough edges. Expect bugs.
 - **Not built yet:** fitting hummed lyrics line by line, taking a melody from a song that already has vocals, and a stronger pitch tracker for noisy guides.
 - **No ready-made download.** You build the apps from source.
 
-See the [open issues](https://github.com/ed-ke-st/edkest-narrator/issues) and the [release checklist](docs/release.md). [Bug reports](https://github.com/ed-ke-st/edkest-narrator/issues/new?template=bug_report.yml) are welcome. Please leave recordings and private scripts out of them.
+See the [changelog](CHANGELOG.md), [open issues](https://github.com/ed-ke-st/edkest-narrator/issues) and [release checklist](docs/release.md). [Bug reports](https://github.com/ed-ke-st/edkest-narrator/issues/new?template=bug_report.yml) are welcome. Please leave recordings and private scripts out of them.
 
 ## Choose an app
 
@@ -53,7 +51,9 @@ Both use the same model and Python runtime. They keep separate libraries of proj
 zsh Install.command
 ```
 
-This builds and opens **EdKest Narrator**. Click **Set Up** if prompted. The app installs its Python dependencies inside your user account. Its first reading downloads the [pinned model](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16/tree/1eccf1cb2519b5a4e8a95b5f0544f3303568164f), about 2.5 GB. Leave extra space for the runtime, audio cache and exports.
+If the build reports missing SwiftUI macros, install Xcode and retry with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer zsh Install.command`.
+
+The installer builds and opens **EdKest Narrator**. Click **Set Up** if prompted. The app installs its Python dependencies inside your user account. Its first reading downloads the [pinned model](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16/tree/1eccf1cb2519b5a4e8a95b5f0544f3303568164f), about 2.5 GB. Leave extra space for the runtime, audio cache and exports.
 
 For the Electron edition, install native Node.js 24 with npm and run
 
@@ -67,12 +67,14 @@ You can copy the generated apps to Applications on the same Mac. The native buil
 
 1. Choose **Record**. Speak the suggested lines naturally for 10–15 seconds in a quiet room. Or import a 3–30 second recording. WAV is a good starting format. Check that the transcript matches every word and save it.
 2. Type or import a script. Separate paragraphs with blank lines. Select one paragraph and choose **Preview selection**. Try a line that was absent from the reference recording.
-3. Generate a chapter. In the native app, open **Passages** to audition and replace individual readings. Identical repeated text shares a take choice. Adjusting pace and pauses reuses generated speech.
-4. Use the arrow beside Generate to select **Entire project**. If you stop, rerun with the same settings to reuse finished passages. In the native app, choose **Export** after generation. In Studio, previous renders are available under **Takes**.
+3. Generate a chapter. In Narrator, open **Passages** to audition a line, make a new take or export that passage as WAV or MP3. Repeated lines using the default voice share a take choice. An assigned voice has its own take choice. Adjusting pace and pauses reuses generated speech.
+4. In Narrator, choose **Entire project** at the bottom of the right inspector. If the inspector is collapsed, open the **Chapter** or **Project** menu there. In Studio, use the scope menu beside Generate. If you stop, rerun with the same settings to reuse finished passages. Choose **Export** in Narrator or open **Takes** in Studio.
+
+In Narrator, open **Marker guide** for examples and a copyable prompt. Insert `[[pause:0.5]]` between phrases for a half-second pause at the default setting. The **Pauses** slider scales the duration.
 
 To use several voices, add a sample and transcript for each speaker. Set the project’s **Default voice**, then open **Passages** in Narrator or **Passage voices** in Studio. Choose a voice for each line that needs a different speaker. Choose **Default** to follow the project voice again.
 
-Rewriting a passage keeps its assigned voice. Repeated lines can have different speakers. If you split or merge passages, check the resulting voice choices.
+Repeated lines can have different speakers. After an edit, check the resulting voice choices. Narrator flags passages where more than one speaker could match.
 
 Listen through for mispronunciations and missed or repeated words. Only reproduce voices you have permission to use. Tell listeners when the narration is synthetic.
 
@@ -107,7 +109,7 @@ Older project folders are left untouched. Reimport your voice and chapter files 
 
 ## Development
 
-For the optional VS Code workflow, read [Start here](docs/team/START-HERE.md). The assistant tools are separate from the apps.
+Read the [contribution guide](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md) and [security policy](SECURITY.md). For optional coding assistants, see [Start here](docs/team/START-HERE.md).
 
 [Shared engine and worker protocols](docs/engine.md) · [Release checks](docs/release.md) · [Third-party components](THIRD_PARTY.md)
 
