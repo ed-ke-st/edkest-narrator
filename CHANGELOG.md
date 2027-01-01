@@ -8,6 +8,12 @@
 - Keep singing clips in their saved order after reopening. Song JSON imports restore default and per-phrase singer profiles that exist in the library.
 - Keep narration shortcuts in Narration. Block deletion during active work and stop playback for deleted items.
 - Limit suggested trims to the editor range. Undo tempo restores the previous BPM, offset and beat grid.
+- Start from a narration style: Neutral, Calm storytelling, Clear instruction or Energetic announcement. Your own settings stay available under Custom.
+
+### Studio
+
+- Fix the single-passage export buttons, which did nothing in chapters with more than one passage.
+- Fix **Copy AI prompt** in the marker guide.
 
 ### Shared engine
 
