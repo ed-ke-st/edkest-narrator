@@ -478,7 +478,7 @@ $('textFile').onchange=async e=>{
 $('markerGuideButton').onclick=()=>{$('markerGuide').showModal()}
 $('copyMarkerPrompt').onclick=async()=>{
   try{
-    await navigator.clipboard.writeText(await api.markerPrompt())
+    await api.copyMarkerPrompt()
     $('markerStatus').textContent='Copied. Paste the prompt into an AI tool and append your script.'
   }catch{
     $('markerStatus').textContent='Could not copy the prompt. Try again.'
@@ -519,12 +519,12 @@ $('script').oninput=e=>{
   texts()[index]=e.target.value;nav();count();save()
 }
 $('passages').onclick=async()=>{
-  const p=project(),index=p.index,lang=p.lang,text=texts()[index]
-  if(!text.trim())return problem('Add some text to this chapter first.')
+  const p=project(),index=p.index,lang=p.lang,chapterText=texts()[index]
+  if(!chapterText.trim())return problem('Add some text to this chapter first.')
   if(!sample())return problem('Add a voice sample first.')
   const previousText=p.previousTexts?.[lang]?.[index]
-  const result=await api.plan({text,previousText,assignments:assignments()[index]||[]})
-  if(project()!==p||p.index!==index||p.lang!==lang||texts()[index]!==text)return
+  const result=await api.plan({text:chapterText,previousText,assignments:assignments()[index]||[]})
+  if(project()!==p||p.index!==index||p.lang!==lang||texts()[index]!==chapterText)return
   const rules=result.assignments
   if(previousText!=null){
     assignments()[index]=rules
@@ -555,7 +555,7 @@ $('passages').onclick=async()=>{
       button.textContent=format.toUpperCase()
       button.setAttribute('aria-label','Export passage '+(i+1)+' as '+button.textContent)
       button.onclick=()=>{
-        if(busy||project()!==p||p.index!==index||p.lang!==lang||texts()[index]!==text)return
+        if(busy||project()!==p||p.index!==index||p.lang!==lang||texts()[index]!==chapterText)return
         $('passageVoices').close()
         generate('passage',{onlyIndex:i,format})
       }

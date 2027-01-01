@@ -1,4 +1,4 @@
-const {app,BrowserWindow,ipcMain,dialog,shell,systemPreferences,powerSaveBlocker}=require('electron')
+const {app,BrowserWindow,ipcMain,dialog,shell,systemPreferences,powerSaveBlocker,clipboard}=require('electron')
 const fs=require('node:fs'),path=require('node:path'),{spawn}=require('node:child_process')
 const {randomUUID}=require('node:crypto'),{createInterface}=require('node:readline')
 const {readPhonePayload}=require('./phone.cjs')
@@ -129,7 +129,8 @@ function runPythonJson(args,payload){
 }
 function connect(){
   invoke('init',loadState)
-  invoke('markerPrompt',()=>read(join(engine,'marker-prompt.txt')))
+  // Copied here so the page needs no clipboard permission.
+  invoke('copyMarkerPrompt',()=>clipboard.writeText(read(join(engine,'marker-prompt.txt'))))
   invoke('save',saveState)
   if(typeof ipcMain.on==='function'){
     ipcMain.on('saveSync',(e,s)=>{
