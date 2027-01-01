@@ -7,8 +7,10 @@ import UniformTypeIdentifiers
 struct NarratorApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
     @StateObject private var store = Store()
+    @AppStorage("workspaceMode") private var mode = AppMode.narration
 
     var body: some Scene {
+        let narration = narrationCommandsEnabled(ready: store.ready, mode: mode)
         Window("EdKest Narrator", id: "main") {
             RootView()
                 .environmentObject(store)
@@ -20,11 +22,11 @@ struct NarratorApp: App {
         .defaultSize(width: 1250, height: 840)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Project") { store.newProject() }.keyboardShortcut("n")
-                Button("New Chapter") { store.addChapter() }.keyboardShortcut("n", modifiers: [.command, .shift])
-                Button("Import Text…") { store.importText() }.keyboardShortcut("o")
+                Button("New Project") { store.newProject() }.keyboardShortcut("n").disabled(!narration)
+                Button("New Chapter") { store.addChapter() }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!narration)
+                Button("Import Text…") { store.importText() }.keyboardShortcut("o").disabled(!narration)
                 Divider()
-                Button("Record Voice Sample…") { store.sheet = .record }.keyboardShortcut("r").disabled(!store.ready)
+                Button("Record Voice Sample…") { store.sheet = .record }.keyboardShortcut("r").disabled(!narration)
             }
         }
     }
@@ -61,6 +63,7 @@ struct RootView: View {
     @AppStorage("workspaceMode") private var mode = AppMode.narration
     @AppStorage("leftPaneCollapsed") private var leftCollapsed = false
     @AppStorage("rightPaneCollapsed") private var rightCollapsed = false
+    @AppStorage("wholeProject") private var wholeProject = false
     @State private var keyMonitor: Any?
     @State private var mouseMonitor: Any?
 
@@ -87,9 +90,9 @@ struct RootView: View {
                         }
                         Color.rule.frame(width: 1)
                         if rightCollapsed {
-                            CollapsedRightRail(mode: mode, onExpand: { rightCollapsed = false }).frame(width: 48)
+                            CollapsedRightRail(mode: mode, whole: $wholeProject, onExpand: { rightCollapsed = false }).frame(width: 48)
                         } else if mode == .narration {
-                            SettingsPanel(onCollapse: { rightCollapsed = true }).frame(width: 310)
+                            SettingsPanel(whole: $wholeProject, onCollapse: { rightCollapsed = true }).frame(width: 310)
                         } else {
                             SingingSettingsPanel(onCollapse: { rightCollapsed = true }).frame(width: 310)
                         }
@@ -290,6 +293,7 @@ struct Sidebar: View {
                 }
                 Divider()
                 Button("Delete “\(project.displayTitle)”…", role: .destructive) { deleting = project }
+                    .disabled(!store.canDeleteProject(project))
             }
             editions(project).padding(.top, 12).padding(.bottom, 20)
             HStack {
@@ -316,11 +320,13 @@ struct Sidebar: View {
                             isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             presenting: deleting) { item in
             Button("Move to Trash", role: .destructive) { store.deleteProject(item) }
+                .disabled(!store.canDeleteProject(item))
         } message: { _ in Text("Files you've exported stay where they are.") }
         .confirmationDialog("Remove “\(removing?.name ?? "")”?",
                             isPresented: .init(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { item in
             Button("Remove Chapter", role: .destructive) { store.removeChapter(item) }
+                .disabled(!store.canDeleteProject(project))
         } message: { _ in Text("Its text is deleted from this project. This can't be undone.") }
     }
 
@@ -370,7 +376,8 @@ struct Sidebar: View {
             Button("Move Up") { store.moveChapter(chapter, by: -1) }.disabled(i == 0)
             Button("Move Down") { store.moveChapter(chapter, by: 1) }.disabled(i == project.chapters.count - 1)
             Divider()
-            Button("Remove Chapter…", role: .destructive) { removing = chapter }.disabled(project.chapters.count < 2)
+            Button("Remove Chapter…", role: .destructive) { removing = chapter }
+                .disabled(project.chapters.count < 2 || !store.canDeleteProject(project))
         }
     }
 }
@@ -732,6 +739,7 @@ struct CollapsedLeftRail: View {
 
 struct CollapsedRightRail: View {
     let mode: AppMode
+    @Binding var whole: Bool
     let onExpand: () -> Void
     @EnvironmentObject var store: Store
     @EnvironmentObject var player: Player
@@ -742,6 +750,7 @@ struct CollapsedRightRail: View {
             Color.rule.frame(height: 1).padding(.horizontal, 8)
             if mode == .narration {
                 let voice = store.voice(store.current.voiceID)
+                let actions = store.narrationActions(wholeProject: whole)
                 railButton(voice.map { player.isPlaying("voice-\($0.id)") } == true ? "pause.fill" : "play.fill",
                            help: "Play voice sample", disabled: voice == nil) {
                     if let voice {
@@ -751,13 +760,30 @@ struct CollapsedRightRail: View {
                 railButton("record.circle", help: "Record voice sample") { store.sheet = .record }
                 railButton("square.and.arrow.up", help: "Import voice sample") { store.importVoice() }
                 Spacer()
-                railButton("play.circle", help: "Preview passage", disabled: store.job != nil || voice == nil) {
-                    let chosen = store.selected.isEmpty ? String(store.current.chapter.text.prefix(280)) : store.selected
-                    store.preview(chosen)
+                railButton("play.circle", help: actions.previewLabel, disabled: actions.previewDisabled) {
+                    store.preview(actions.previewText)
                 }
-                accentButton("waveform", help: "Generate chapter", disabled: store.job != nil || voice == nil) {
-                    store.generate(.chapter)
+                Menu {
+                    Picker("Reading scope", selection: $whole) {
+                        Text("Current chapter").tag(false)
+                        Text("Entire project").tag(true)
+                    }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: whole ? "doc.on.doc" : "doc")
+                        Text(whole ? "Project" : "Chapter").font(.system(size: 10))
+                    }
+                    .frame(width: 44, height: 36)
+                    .contentShape(.rect)
                 }
+                .menuStyle(.button).buttonStyle(Quiet()).menuIndicator(.hidden)
+                .help("Choose current chapter or entire project")
+                .accessibilityLabel("Reading scope")
+                .accessibilityValue(whole ? "Entire project" : "Current chapter")
+                accentButton(actions.primarySymbol, help: actions.primaryLabel, disabled: actions.primaryDisabled) {
+                    store.performPrimary(actions)
+                }
+                .keyboardShortcut(.return, modifiers: .command)
             } else {
                 let song = store.currentSong
                 let hasMix = song.lastMixPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
@@ -776,8 +802,7 @@ struct CollapsedRightRail: View {
                 if store.singingBusy {
                     railButton("stop.fill", help: "Stop render", disabled: store.singingStopping) { store.stopSinging() }
                 }
-                accentButton("music.note", help: "Render mix",
-                             disabled: store.singingBusy || store.exporting || store.backingURL(of: song) == nil || (store.singingClips.isEmpty && store.allSingers.isEmpty)) {
+                accentButton("music.note", help: "Render mix", disabled: !store.canRenderCurrentSong) {
                     store.renderCurrentSong()
                 }
                 railButton("square.and.arrow.up", help: "Export mix WAV", disabled: store.exporting || !hasMix) {
@@ -827,11 +852,11 @@ struct PlayMark: View {
 // MARK: Voice, delivery and generating
 
 struct SettingsPanel: View {
+    @Binding var whole: Bool
     var onCollapse: (() -> Void)? = nil
     @EnvironmentObject var store: Store
     @EnvironmentObject var player: Player
     @AppStorage("advanced") private var advanced = false
-    @AppStorage("wholeProject") private var whole = false
     @State private var wave: (levels: [Double], seconds: Double)?
 
     var body: some View {
@@ -847,7 +872,7 @@ struct SettingsPanel: View {
                 }
                 .padding(.horizontal, 24).padding(.vertical, 20)
             }
-            actions(project).padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
+            actions().padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
         }
         .background(Color.panel)
         .task(id: voice) { wave = voice.flatMap { waveform(store.audio(of: $0)) } }
@@ -965,36 +990,19 @@ struct SettingsPanel: View {
         .font(.system(size: 13)).frame(minHeight: 34)
     }
 
-    private func actions(_ project: Project) -> some View {
-        let scope: Scope = whole ? .project : .chapter
-        let list = store.passages(scope), complete = store.complete(scope)
-        let started = list.contains { $0.file != nil }
-        let noun = whole ? "project" : "chapter"
-        let preview = store.selected.isEmpty ? store.passages(.chapter).first?.text ?? "" : store.selected
+    private func actions() -> some View {
+        let actions = store.narrationActions(wholeProject: whole)
         return VStack(spacing: 10) {
-            Button { store.preview(preview) } label: {
-                Label(store.selected.isEmpty ? "Preview passage" : "Preview selection", systemImage: "play")
+            Button { store.preview(actions.previewText) } label: {
+                Label(actions.previewLabel, systemImage: "play")
             }
-            .buttonStyle(Outlined(height: 39, fill: true)).disabled(preview.isEmpty || store.job != nil || store.exporting)
-            HStack(spacing: 1) {
-                Button {
-                    if complete { store.load(project, scope, play: true) } else { store.generate(scope) }
-                } label: {
-                    Label(complete ? "Play \(noun)" : started ? "Finish \(noun)" : "Generate \(noun)",
-                          systemImage: complete ? "play.fill" : "waveform").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(Filled()).keyboardShortcut(.return, modifiers: .command)
-                .disabled(list.isEmpty || store.job != nil || store.exporting)
-                Menu {
-                    Button("Current chapter") { whole = false }
-                    Button("Entire project") { whole = true }
-                } label: {
-                    Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                        .frame(width: 38, height: 42).background(Color.accent).contentShape(.rect)
-                }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .help("Choose what to generate").accessibilityLabel("Choose what to generate")
+            .buttonStyle(Outlined(height: 39, fill: true)).disabled(actions.previewDisabled)
+            Segments(items: [(false, "Current chapter"), (true, "Entire project")], selection: $whole)
+            Button { store.performPrimary(actions) } label: {
+                Label(actions.primaryLabel, systemImage: actions.primarySymbol).frame(maxWidth: .infinity)
             }
+            .buttonStyle(Filled()).keyboardShortcut(.return, modifiers: .command)
+            .disabled(actions.primaryDisabled)
             .clipShape(.rect(cornerRadius: 8))
         }
     }

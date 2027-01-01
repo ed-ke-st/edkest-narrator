@@ -9,6 +9,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "engine"))
 import melody
 import narrator as n
+import singing
 
 
 def _synth_chords(path, chord_roots_quals, bpm=120.0, beats_per_chord=4):
@@ -103,6 +104,24 @@ def test():
         assert res_var["phrases"][0]["notes"][1].get("userEdited") is True
         var_pitches = [note["midi"] for p in res_var["phrases"] for note in p["notes"]]
         assert var_pitches != pitches, "Try another variation should change unlocked pitches"
+
+        # A valid edited boundary must not overlap the next unlocked note on Try another.
+        first, second = existing[0]["notes"][:2]
+        first["beats"] += 0.25
+        first["userEdited"] = True
+        second["beat"] += 0.25
+        second["beats"] -= 0.25
+        second.pop("userEdited")
+        score = dict(bpm=120, offset=0, defaultVoice="default", phrases=existing)
+        list(singing.schedule(score, 16 * n.RATE))
+        varied = melody.compose_melody({
+            "backing": str(c_maj_track), "bpm": 120, "offset": 0, "text": lyrics,
+            "variation": 1, "existingPhrases": existing,
+        })
+        list(singing.schedule({**score, **varied}, 16 * n.RATE))
+        changed = varied["phrases"][0]["notes"]
+        assert changed[0] == first
+        assert changed[1]["beat"] == second["beat"]
 
         # Explicit #10-style beatGrid compatibility + A minor detection
         a_min_track = root / "amin.wav"

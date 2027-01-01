@@ -5,6 +5,15 @@ import UniformTypeIdentifiers
 
 // MARK: Reusable waveform trimmer and guidance card
 
+private func suggestedTrim(start: Double, end: Double, duration: Double,
+                           minLength: Double, maxLength: Double?) -> (start: Double, end: Double)? {
+    guard duration > 0, duration.isFinite, start.isFinite, end.isFinite, end > start else { return nil }
+    let minimum = min(minLength, duration)
+    let lower = max(0, min(start, duration - minimum))
+    let upper = min(duration, lower + (maxLength ?? duration))
+    return (lower, min(upper, max(lower + minimum, end)))
+}
+
 struct WaveformTrimmer: View {
     let url: URL
     let levels: [Double]
@@ -154,16 +163,24 @@ struct WaveformTrimmer: View {
             if !analysisMessage.isEmpty {
                 Text(analysisMessage).font(.system(size: 12)).foregroundStyle(Color.soft)
             }
-            if let suggestedStart = advice["start"] as? Double, let suggestedEnd = advice["end"] as? Double {
+            if let suggestedStart = advice["start"] as? Double, let suggestedEnd = advice["end"] as? Double,
+               let trim = suggestedTrim(start: suggestedStart, end: suggestedEnd, duration: duration,
+                                        minLength: minLength, maxLength: maxLength) {
                 HStack {
-                    Button("Use trim \(suggestedStart, specifier: "%.2f")–\(suggestedEnd, specifier: "%.2f") s") {
+                    Button("Use trim \(trim.start, specifier: "%.2f")–\(trim.end, specifier: "%.2f") s") {
                         player.stop()
-                        start = suggestedStart
-                        end = suggestedEnd
+                        start = trim.start
+                        end = trim.end
                         if let bpm = advice["bpm"] as? Double, let offset = advice["offset"] as? Double {
-                            store.currentSong.bpm = bpm
-                            store.currentSong.offset = offset
-                            store.currentSong.beatGrid = SongProject.validGrid(advice["beatGrid"])
+                            var song = store.currentSong
+                            let grid = SongProject.validGrid(advice["beatGrid"])
+                            if song.bpm != bpm || song.offset != offset || song.beatGrid != grid {
+                                store.previousTempo[song.id] = (song.bpm, song.offset, song.beatGrid)
+                                song.bpm = bpm
+                                song.offset = offset
+                                song.beatGrid = grid
+                                store.currentSong = song
+                            }
                         }
                     }.buttonStyle(Quiet())
                     if let midi = advice["midi"] as? Int, minLength < 1 {
@@ -336,6 +353,7 @@ struct SingingSidebar: View {
                 }
                 Divider()
                 Button("Delete “\(song.displayTitle)”…", role: .destructive) { deletingSong = song }
+                    .disabled(!store.canDeleteSong)
             }
             .padding(.bottom, 16)
 
@@ -450,6 +468,7 @@ struct SingingSidebar: View {
                             isPresented: .init(get: { deletingSong != nil }, set: { if !$0 { deletingSong = nil } }),
                             presenting: deletingSong) { item in
             Button("Move to Trash", role: .destructive) { store.deleteSong(item) }
+                .disabled(!store.canDeleteSong)
         } message: { _ in Text("Exported files stay where they are.") }
         .confirmationDialog("Move \(selectedClips.count) clip\(selectedClips.count == 1 ? "" : "s") to the Trash?",
                             isPresented: $confirmingClipDelete) {
@@ -1402,8 +1421,7 @@ struct SingingSettingsPanel: View {
                 }
                 .buttonStyle(Filled())
                 .clipShape(.rect(cornerRadius: 8))
-                .disabled(store.singingBusy || store.exporting || store.backingURL(of: song) == nil ||
-                          (store.singingClips.isEmpty && store.voices.isEmpty))
+                .disabled(!store.canRenderCurrentSong)
 
                 Menu {
                     Section("Stereo mix") {

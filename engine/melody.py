@@ -503,6 +503,7 @@ def compose_melody(payload):
 
     phrases_out = []
     motif_by_len = {}
+    has_locks = False
     for p_idx, line in enumerate(lines):
         share = usable_beats * (max(1, line_syllables[p_idx]) / total_syls)
         line_end = min(total_beats, cursor + max(1.5, share))
@@ -520,6 +521,15 @@ def compose_melody(payload):
         locked = {}
         existing_p = existing_phrases[p_idx] if p_idx < len(existing_phrases) else None
         existing_notes = (existing_p or {}).get("notes") or []
+        # A hand-edited boundary also changes the adjacent note. Keep the whole
+        # rhythm on a variation when the syllables still correspond one to one.
+        if (variation and len(existing_notes) == len(raw_notes)
+                and any(note.get("userEdited") for note in existing_notes)
+                and all(old.get("lyric") == new["lyric"] and "beat" in old and "beats" in old
+                        for old, new in zip(existing_notes, raw_notes))):
+            for old, new in zip(existing_notes, raw_notes):
+                new["beat"] = float(old["beat"])
+                new["beats"] = float(old["beats"])
         for i, note in enumerate(raw_notes):
             if i < len(existing_notes) and existing_notes[i].get("userEdited"):
                 locked[i] = int(existing_notes[i].get("midi", center_midi))
@@ -568,7 +578,9 @@ def compose_melody(payload):
         phrases_out.append(phrase_item)
         cursor = notes_out[-1]["beat"] + notes_out[-1]["beats"] + breath
 
-    return {
+        has_locks = has_locks or bool(locked)
+
+    result = {
         "phrases": phrases_out,
         "key": harmony["key"],
         "keyCandidates": harmony["keyCandidates"],
@@ -579,6 +591,12 @@ def compose_melody(payload):
         "beatGrid": used_grid,
         "variation": variation,
     }
+    if variation and has_locks:
+        # A changed lyric or trim can make the old edits incompatible. Reject
+        # the variation before it replaces the previous score.
+        for _ in singing.schedule({**result, "defaultVoice": "default"}, len(audio)):
+            pass
+    return result
 
 
 def render_melody_preview(payload):

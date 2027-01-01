@@ -203,6 +203,19 @@ func combinedSingers(voices: [Voice], custom: [SingerProfile]) -> [SingerOption]
     return fromVoices + fromCustom
 }
 
+/// Resolves a singer reference from score JSON. IDs may name a narration voice, a clip-only
+/// singer profile or (in older scores) a clip; other text must exactly match a clip name or lyric.
+func importedSingerID(_ name: String?, voices: [Voice], profiles: [SingerProfile], clips: [SingingClip]) -> UUID? {
+    guard let name else { return nil }
+    if let id = UUID(uuidString: name),
+       voices.contains(where: { $0.id == id }) ||
+       profiles.contains(where: { $0.id == id }) ||
+       clips.contains(where: { $0.id == id }) {
+        return id
+    }
+    return clips.first { $0.name == name || $0.lyric == name }?.id
+}
+
 let readingSamplePrompts: [(name: String, text: String)] = [
     ("English · all sounds", "The beautiful voice of a young boy rose through the cold evening air, and she thought we should measure each joyful phrase. Bring your thick yellow scarf, choose five fresh oranges, and sing how far the river goes."),
     ("Russian · all sounds", "Широкая южная ночь окутала город, и мы тихо пели о счастье, весне и любви. Жёлтые фонари цветут вдоль реки, а мальчик играет на флейте и ждёт друзей."),
@@ -238,6 +251,15 @@ func assignAndMoveClip(_ clips: [SingingClip], clipID: UUID, toSingerID: UUID?, 
         result.append(moved)
     }
     return result
+}
+
+/// Clips in the saved order. Unlisted clips, including all of them in older libraries,
+/// follow by creation date. Unknown and repeated IDs are skipped.
+func orderedSingingClips(_ clips: [SingingClip], savedIDs: [UUID]) -> [SingingClip] {
+    let chronological = clips.sorted { $0.created < $1.created }
+    var remaining = Dictionary(chronological.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    let saved = savedIDs.compactMap { remaining.removeValue(forKey: $0) }
+    return saved + chronological.filter { remaining[$0.id] != nil }
 }
 
 func reorderPhrases(_ phrases: [SongPhrase], from: Int, to: Int) -> [SongPhrase] {
@@ -323,6 +345,42 @@ func rollZoomWidth(current: Double, step: Int) -> Double {
 
 func clampedRollBeatWidth(_ width: Double) -> Double {
     min(160, max(32, width))
+}
+
+/// New, import and record commands belong to a set-up Narration workspace.
+func narrationCommandsEnabled(ready: Bool, mode: AppMode) -> Bool {
+    ready && mode == .narration
+}
+
+func projectDeletionAllowed(_ projectID: UUID, jobProjectID: UUID?, exporting: Bool) -> Bool {
+    !exporting && jobProjectID != projectID
+}
+
+func songDeletionAllowed(singingBusy: Bool, exporting: Bool) -> Bool {
+    !singingBusy && !exporting
+}
+
+/// What the "joined" player key was made from.
+struct JoinedAudio {
+    let projectID: UUID
+    let chapterIDs: Set<UUID>
+}
+
+/// Whether the player holds audio from any of these chapters.
+func narrationPlayback(_ key: String, joined: JoinedAudio?, uses chapterIDs: Set<UUID>) -> Bool {
+    if key == "joined" { return joined.map { !$0.chapterIDs.isDisjoint(with: chapterIDs) } ?? false }
+    return chapterIDs.contains { key.hasPrefix("\($0)-") }
+}
+
+/// Removing a chapter that isn't in the playing audio doesn't count as a change to it.
+func playingEditionsChanged(from old: [String: [Chapter]], to new: [String: [Chapter]], playing: Set<UUID>) -> Bool {
+    let remaining = Set(new.values.flatMap { $0 }.map(\.id))
+    return old.mapValues { $0.filter { remaining.contains($0.id) || playing.contains($0.id) } } != new
+}
+
+func songPlaybackUses(_ key: String, songID: UUID) -> Bool {
+    let prefixes = ["sing-mix-", "sing-vocal-", "roll-mix-", "roll-backing-", "melody-tone-", "backing-"]
+    return prefixes.contains { key == "\($0)\(songID)" } || key == "backing-\(songID)-original"
 }
 
 enum SingingArea: String, Hashable {
@@ -641,6 +699,35 @@ enum SingingSheet: Identifiable {
 }
 
 enum Scope { case chapter, project }
+
+/// Preview and generate state, shared by the expanded and collapsed narration inspector.
+struct NarrationActions {
+    let wholeProject: Bool
+    let selected: String
+    let chapterPassages: [Passage]
+    let scopePassages: [Passage]
+    let complete: Bool
+    /// A generation job or an export is running.
+    let busy: Bool
+
+    var scope: Scope { wholeProject ? .project : .chapter }
+    var previewText: String { selected.isEmpty ? chapterPassages.first?.text ?? "" : selected }
+    var previewLabel: String { selected.isEmpty ? "Preview passage" : "Preview selection" }
+    var previewDisabled: Bool { previewText.isEmpty || busy }
+    var primaryLabel: String {
+        let noun = wholeProject ? "project" : "chapter"
+        if complete { return "Play \(noun)" }
+        return scopePassages.contains { $0.file != nil } ? "Finish \(noun)" : "Generate \(noun)"
+    }
+    var primarySymbol: String { complete ? "play.fill" : "waveform" }
+    var primaryDisabled: Bool { scopePassages.isEmpty || busy }
+}
+
+/// Whether Render mix is available in either form of the singing inspector.
+func canRenderMix(busy: Bool, exporting: Bool, hasBacking: Bool, hasClips: Bool, hasVoices: Bool) -> Bool {
+    !busy && !exporting && hasBacking && (hasClips || hasVoices)
+}
+
 enum VoiceSheet: Identifiable {
     case record, file(URL), details(Voice)
     var id: String {
@@ -724,6 +811,7 @@ final class Store: ObservableObject {
     private var planned: [UUID: Int] = [:]
     /// Only the newest request to listen may put its audio in the player.
     private var listenNumber = 0
+    private var joinedAudio: JoinedAudio?
     private var loadingFromDisk = false
     private var activity: NSObjectProtocol?
 
@@ -790,7 +878,15 @@ final class Store: ObservableObject {
             let res = loadJSONWithRecovery(SingingClip.self, from: url, quarantineDir: corruptFolder)
             if let msg = res.notice { notices.append(msg) }
             return res.value
-        }.sorted { $0.created < $1.created }
+        }
+        var clipOrder: [UUID] = []
+        let clipOrderURL = singingFolder.appending(path: "ClipOrder.json")
+        if files.fileExists(atPath: clipOrderURL.path) {
+            let res = loadJSONWithRecovery([UUID].self, from: clipOrderURL, quarantineDir: corruptFolder)
+            if let msg = res.notice { notices.append(msg) }
+            clipOrder = res.value ?? []
+        }
+        singingClips = orderedSingingClips(singingClips, savedIDs: clipOrder)
         let singersURL = singingFolder.appending(path: "Singers.json")
         if files.fileExists(atPath: singersURL.path) {
             let res = loadJSONWithRecovery([SingerProfile].self, from: singersURL, quarantineDir: corruptFolder)
@@ -1003,7 +1099,22 @@ final class Store: ObservableObject {
         currentID = project.id
     }
 
+    /// Also decides whether the project's chapters can be removed.
+    func canDeleteProject(_ project: Project) -> Bool {
+        projectDeletionAllowed(project.id, jobProjectID: job?.projectID, exporting: exporting)
+    }
+
+    private func stopNarrationPlayback(of chapterIDs: Set<UUID>) {
+        if let key = player.key, narrationPlayback(key, joined: joinedAudio, uses: chapterIDs) { player.stop() }
+    }
+
     func deleteProject(_ project: Project) {
+        guard canDeleteProject(project) else {
+            problem = "Wait for reading or exporting to finish before deleting this project."
+            return
+        }
+        // The caller's copy can be older than the project's current chapters.
+        let chapters = (projects.first { $0.id == project.id } ?? project).editions.values.flatMap { $0 }
         saveTasks[project.id]?.cancel()
         saveTasks[project.id] = nil
         let file = projectsFolder.appending(path: "\(project.id).json")
@@ -1011,7 +1122,7 @@ final class Store: ObservableObject {
             do { try FileManager.default.trashItem(at: file, resultingItemURL: nil) }
             catch { problem = error.localizedDescription; return }
         }
-        if job?.projectID == project.id { stop() }
+        stopNarrationPlayback(of: Set(chapters.map(\.id)))
         projects.removeAll { $0.id == project.id }
         if projects.isEmpty { newProject() } else if currentID == project.id { currentID = projects.first?.id }
     }
@@ -1035,6 +1146,11 @@ final class Store: ObservableObject {
     func removeChapter(_ chapter: Chapter) {
         var project = current
         guard project.chapters.count > 1, let i = project.chapters.firstIndex(where: { $0.id == chapter.id }) else { return }
+        guard canDeleteProject(project) else {
+            problem = "Wait for reading or exporting to finish before removing this chapter."
+            return
+        }
+        stopNarrationPlayback(of: [chapter.id])
         project.chapters.remove(at: i)
         if project.chapterID == chapter.id { project.chapterID = project.chapters[min(i, project.chapters.count - 1)].id }
         current = project
@@ -1079,10 +1195,10 @@ final class Store: ObservableObject {
         for project in projects where before[project.id] != project {
             let id = project.id
             // Audio already in the player no longer matches these settings.
-            if player.key == "joined", id == currentID, let last = before[id],
+            if player.key == "joined", let joined = joinedAudio, id == joined.projectID, let last = before[id],
                last.speed != project.speed || last.pauses != project.pauses || last.takes != project.takes
                 || last.delivery != project.delivery || last.voiceID != project.voiceID
-                || last.editions != project.editions { player.stop() }
+                || playingEditionsChanged(from: last.editions, to: project.editions, playing: joined.chapterIDs) { player.stop() }
             saving = true
             saveTasks[id]?.cancel()
             saveTasks[id] = Task {
@@ -1617,7 +1733,16 @@ final class Store: ObservableObject {
         currentSongID = song.id
     }
 
+    var canDeleteSong: Bool {
+        songDeletionAllowed(singingBusy: singingBusy, exporting: exporting)
+    }
+
     func deleteSong(_ song: SongProject) {
+        guard canDeleteSong else {
+            problem = "Wait for singing work or exporting to finish before deleting this song."
+            return
+        }
+        if let key = player.key, songPlaybackUses(key, songID: song.id) { player.stop() }
         songSaveTasks[song.id]?.cancel()
         songSaveTasks[song.id] = nil
         let file = singingSongsFolder.appending(path: "\(song.id).json")
@@ -1659,6 +1784,7 @@ final class Store: ObservableObject {
         singingClips = updated
         if let clip = updated.first(where: { $0.id == clipID }) {
             encode(clip, to: singingClipsFolder.appending(path: "\(clip.id)/clip.json"))
+            encode(updated.map(\.id), to: singingFolder.appending(path: "ClipOrder.json"))
         }
     }
 
@@ -1785,10 +1911,7 @@ final class Store: ObservableObject {
             if let rawPhrases = json["phrases"] as? [[String: Any]] {
                 let defaultName = json["defaultVoice"] as? String
                 func singer(_ name: String?) -> UUID? {
-                    guard let name else { return nil }
-                    if let id = UUID(uuidString: name),
-                       voices.contains(where: { $0.id == id }) || singingClips.contains(where: { $0.id == id }) { return id }
-                    return singingClips.first { $0.name == name || $0.lyric == name }?.id
+                    importedSingerID(name, voices: voices, profiles: singingSingers, clips: singingClips)
                 }
                 if let id = singer(defaultName) { song.defaultClipID = id }
                 var imported: [SongPhrase] = []
@@ -2635,6 +2758,8 @@ final class Store: ObservableObject {
                 return
             }
             guard !self.player.playing else { return }
+            let chapters = scope == .chapter ? [latest.chapter] : latest.chapters
+            self.joinedAudio = JoinedAudio(projectID: latest.id, chapterIDs: Set(chapters.map(\.id)))
             self.player.load(url, key: "joined", title: title, detail: "\(latest.displayTitle) · \(code)", play: play)
         }
     }
@@ -2642,6 +2767,23 @@ final class Store: ObservableObject {
     func load(_ project: Project, _ scope: Scope, play: Bool) {
         player.stop()
         listen(project, scope, inputs: audioInputs(project, scope), play: play)
+    }
+
+    func narrationActions(wholeProject: Bool) -> NarrationActions {
+        let scope: Scope = wholeProject ? .project : .chapter
+        return NarrationActions(wholeProject: wholeProject, selected: selected,
+                                chapterPassages: passages(.chapter), scopePassages: passages(scope),
+                                complete: complete(scope), busy: job != nil || exporting)
+    }
+
+    /// Plays a finished chapter or project, otherwise generates what is missing.
+    func performPrimary(_ actions: NarrationActions) {
+        if actions.complete { load(current, actions.scope, play: true) } else { generate(actions.scope) }
+    }
+
+    var canRenderCurrentSong: Bool {
+        canRenderMix(busy: singingBusy, exporting: exporting, hasBacking: backingURL(of: currentSong) != nil,
+                     hasClips: !singingClips.isEmpty, hasVoices: !voices.isEmpty)
     }
 
     func exportFile(_ scope: Scope, type: String, passage: Passage? = nil) {
