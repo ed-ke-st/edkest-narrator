@@ -18,6 +18,9 @@ e.Reader.load=load; e.Reader.read=read; e.Reader.unload=lambda self: None
 e.main()
 """
 
+def narrator_path(home, name):
+    return home / "Cache" / name
+
 def run():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -92,6 +95,59 @@ def run():
         assert (tmp/"single.mp3").stat().st_size > 1000
         for index in (-1, 2, 3):
             assert ask("export", path=str(tmp/"bad.wav"), onlyIndex=index, **partial)[-1]["event"] == "error"
+        # A reading stays usable after the settings or voice change, and a pick wins over both.
+        reading = lambda path: narrator.read_wav(path)
+        def exported(**kw):
+            assert ask("export", path=str(tmp/"kept.wav"), onlyIndex=0, **kw)[-1]["event"] == "done"
+            return reading(tmp/"kept.wav")
+        line = "Keep this reading."
+        keep = dict(language="en", voice=voice, text=line)
+        calm, lively = dict(temperature=.6), dict(temperature=.95)
+        ask("generate", settings=calm, **keep)
+        old = ask("plan", settings=calm, **keep)[-1]["passages"][0]
+        name = Path(old["file"]).name
+        assert old["current"] and [t["file"] for t in old["takes"]] == [name]
+        changed = ask("plan", settings=lively, **keep)[-1]["passages"][0]
+        assert "file" not in changed and changed["takes"] == []
+        last = {line: dict(last=name)}
+        for kw in (dict(settings=lively), dict(settings=calm, voice=second), dict(settings=calm, voice=None)):
+            kw = dict(keep, readings=last, **{k: v for k, v in kw.items() if k != "voice"}) | kw
+            stale = ask("plan", **kw)[-1]["passages"][0]
+            assert stale["file"] == old["file"] and stale["current"] is False, stale
+            assert np.array_equal(exported(**kw), reading(old["file"]))
+        # Generating replaces a leftover reading. It never replaces one the user picked.
+        pinned = {line: dict(pin=name)}
+        assert not [e for e in ask("generate", settings=lively, readings=pinned, **keep) if e["event"] == "reading"]
+        assert [e for e in ask("generate", settings=lively, readings=last, **keep) if e["event"] == "reading"]
+        fresh = ask("plan", settings=lively, readings=last, **keep)[-1]["passages"][0]
+        assert fresh["current"] and fresh["file"] != old["file"]
+        picked = ask("plan", settings=lively, readings=pinned, **keep)[-1]["passages"][0]
+        assert picked["file"] == old["file"] and not picked["current"] and len(picked["takes"]) == 1
+        assert np.array_equal(exported(settings=lively, readings=pinned, **keep), reading(old["file"]))
+        assert ask("plan", settings=lively, readings=pinned, preview=dict(prefix="", text=line), **keep)[-1]["passages"][0]["current"]
+        # New take reads again even while an older reading is picked.
+        again = ask("generate", settings=lively, readings=pinned, variants={line: 1}, counts={line: 2}, onlyIndex=0, **keep)
+        assert [e for e in again if e["event"] == "reading"]
+        both = ask("plan", settings=lively, variants={line: 1}, counts={line: 2}, **keep)[-1]["passages"][0]
+        assert [t["take"] for t in both["takes"]] == [0, 1] and both["file"] == str(narrator_path(tmp, both["takes"][1]["file"]))
+        # A take number from other settings falls back to a take that exists, without reading again.
+        other = dict(settings=calm, variants={line: 1}, counts={line: 2}, **keep)
+        assert ask("plan", **other)[-1]["passages"][0]["file"] == old["file"]
+        assert not [e for e in ask("generate", **other) if e["event"] == "reading"]
+        # Readings made before the app kept a list are found by trying likely settings.
+        search = [dict(settings=calm, voice=voice), dict(settings=lively, voice=voice), dict(settings=calm, voice=second)]
+        found = ask("plan", counts={line: 2}, search=search, **keep)[-1]["passages"][0]["found"]
+        assert [(f["search"], f["take"]) for f in found] == [(0, 0), (1, 0), (1, 1)] and found[0]["file"] == name
+        for bad in ("../"+name, "missing", "0"*24+".wav", 5):
+            assert "file" not in ask("plan", readings={line: dict(pin=bad, last=bad)}, **keep)[-1]["passages"][0]
+        # An assigned line keeps its own pick, apart from the same line in the default voice.
+        twice = dict(keep, text=line+"\n\n"+line, settings=lively,
+                     assignments=[dict(text=line, occurrence=1, voice=second, pin=name)])
+        rows = ask("plan", **twice)[-1]["passages"]
+        assert rows[0]["current"] and rows[1]["file"] == old["file"] and not rows[1]["current"]
+        reworded = ask("plan", **dict(twice, previousText=twice["text"], text=line+"\n\nNew words here."))[-1]
+        assert "pin" not in reworded["assignments"][0] and "file" not in reworded["passages"][1]
+        line = "The same line."
         revised = dict(mixed, previousText=mixed["text"], text=line+"\n\nRewritten line.")
         changed = ask("plan", **revised)[-1]
         assert changed["assignments"][0]["text"] == "Rewritten line."

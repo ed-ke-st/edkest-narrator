@@ -37,7 +37,7 @@ See the [changelog](CHANGELOG.md) and [open issues](https://github.com/ed-ke-st/
 | Build | Apple command line tools | Apple command line tools, native Node 24 and npm |
 | Scripts | English, Russian, German, French, Spanish, Italian, Portuguese | English and Russian |
 | Delivery | Style presets, pace, pause multiplier, final pause, sampling controls | Pace, paragraph pause in seconds, take number |
-| Retakes | Audition a single passage and keep earlier versions | Preview selected text or render a fresh take |
+| Retakes | Audition a single passage and switch between every earlier version | Preview selected text or render a fresh take |
 | Files | WAV or MP3 with optional author and cover art | WAV and MP3, with separate WAVs for a multichapter job |
 
 Both use the same model and Python runtime. They keep separate libraries of projects, references and takes. Switching language opens another edition of a script. Supply the translation yourself.

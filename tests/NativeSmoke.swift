@@ -372,6 +372,66 @@ struct NativeSmoke {
         precondition(working.previewDisabled && working.primaryDisabled)
         let empty = inspector(chapter: [], scope: [])
         precondition(empty.previewDisabled && empty.primaryDisabled)
+        // Older readings stay listed and playable after the settings change.
+        let cache = FileManager.default.temporaryDirectory.appending(path: "narrator-smoke-\(UUID())")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        for name in ["old.wav", "new.wav", "bob.wav"] { try Data().write(to: cache.appending(path: name)) }
+        func planned(_ text: String, _ occurrence: Int = 0, file: String? = nil, current: Bool = true,
+                     takes: [(Int, String)] = [], found: [[String: Any]] = []) -> [String: Any] {
+            var item: [String: Any] = ["text": text, "occurrence": occurrence, "found": found,
+                                       "takes": takes.map { ["take": $0.0, "file": $0.1, "seconds": 2.0] as [String: Any] }]
+            if let file {
+                item["file"] = cache.appending(path: file).path
+                item["seconds"] = 2.0
+                item["current"] = current
+            }
+            return item
+        }
+        let anna = UUID(), bob = UUID()
+        var kept = Project(editions: ["en": [Chapter(text: "Line.")]], voiceID: anna)
+        kept.chapterID = kept.chapters[0].id
+        var row = readPlan([planned("Line.", file: "old.wav", takes: [(0, "old.wav")])],
+                           for: kept.chapter, in: &kept, cache: cache)[0]
+        precondition(row.current && !row.outdated && row.readings.count == 1 && row.readings[0].settingsLabel == "Neutral")
+        kept.use(.calm)
+        row = readPlan([planned("Line.")], for: kept.chapter, in: &kept, cache: cache)[0]
+        precondition(row.outdated && row.file?.hasSuffix("old.wav") == true && row.seconds == 2)
+        precondition(inspector(scope: [row, row]).outdated == 2 && inspector(scope: [row]).outdatedNote != nil)
+        // The first take with new settings keeps its number. Another one adds to the count.
+        var first0 = kept
+        first0.startTake(of: row)
+        precondition(first0.takes["Line."] == nil && first0.takeCount["Line."] == nil)
+        row = readPlan([planned("Line.", file: "new.wav", takes: [(0, "new.wav"), (1, "gone.wav")])],
+                       for: kept.chapter, in: &kept, cache: cache)[0]
+        precondition(!row.outdated && row.readings.map(\.file) == ["old.wav", "new.wav"] && row.readingIndex == 1)
+        precondition(row.readings[1].settingsLabel == "Calm storytelling")
+        first0 = kept
+        first0.startTake(of: row)
+        precondition(first0.takes["Line."] == 1 && first0.takeCount["Line."] == 2)
+        // Picking an older one pins it without touching the settings. Picking a current one lets go.
+        kept.pick(row.readings[0], for: row)
+        precondition(kept.style == .calm && kept.pins?["en|Line."] == "old.wav")
+        kept = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(kept))
+        row = readPlan([planned("Line.", file: "old.wav", current: false, takes: [(0, "new.wav")])],
+                       for: kept.chapter, in: &kept, cache: cache)[0]
+        precondition(row.pinned && !row.outdated && row.readingIndex == 0)
+        kept.pick(row.readings[1], for: row)
+        precondition(kept.pins == nil && kept.takes["Line."] == 0)
+        // An assigned repeat has its own pick, and readings found by searching name their settings and voice.
+        let repeated = Passage(id: 1, text: "Line.", occurrence: 1)
+        kept.chapters[0].assign(bob, to: repeated)
+        let rows = readPlan([planned("Line.", file: "new.wav", takes: [(0, "new.wav")]),
+                             planned("Line.", 1, found: [["search": 0, "take": 0, "file": "bob.wav", "seconds": 1.0]])],
+                            for: kept.chapter, in: &kept, search: [(Delivery(temperature: 0.85), bob)], cache: cache)
+        precondition(rows[0].readings.count == 3 && rows[1].outdated)
+        precondition(rows[0].readings[2].voiceID == bob && rows[0].readings[2].settingsLabel == "Expressiveness 0.85")
+        kept.pick(rows[1].readings[0], for: rows[1])
+        precondition(kept.pins == nil && kept.chapter.assignment(for: repeated)?.pin == "old.wav")
+        var oldProject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Project())) as! [String: Any]
+        for key in ["readings", "lastReading", "pins", "customDelivery"] { oldProject[key] = nil }
+        let opened = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: oldProject))
+        precondition(opened.readings == nil && opened.pins == nil)
         // Render mix needs a backing track and at least one clip or voice.
         precondition(!canRenderMix(busy: false, exporting: false, hasBacking: true, hasClips: false, hasVoices: false))
         precondition(canRenderMix(busy: false, exporting: false, hasBacking: true, hasClips: true, hasVoices: false))

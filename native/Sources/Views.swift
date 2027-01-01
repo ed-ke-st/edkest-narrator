@@ -552,6 +552,10 @@ struct EditorView: View {
         let unsure = passages.filter { store.current.chapter.needsReview($0) }.count
         if unsure > 0 { return unsure == 1 ? "Check the voice on 1 passage" : "Check the voice on \(unsure) passages" }
         let ready = passages.filter { $0.file != nil }.count
+        let older = passages.filter(\.outdated).count
+        if older > 0 && ready == passages.count {
+            return older == 1 ? "1 passage uses earlier settings" : "\(older) passages use earlier settings"
+        }
         return passages.isEmpty ? "" : ready == passages.count ? "All passages ready" : "\(ready) of \(passages.count) ready"
     }
 }
@@ -584,8 +588,7 @@ struct PassageRow: View {
         let project = store.current
         let key = "\(project.chapter.id)-\(passage.id)"
         let assignment = project.chapter.assignment(for: passage)
-        let count = assignment?.count ?? project.takeCount[passage.text] ?? 1
-        let take = assignment?.take ?? project.takes[passage.text] ?? 0
+        let readings = passage.readings
         HStack(alignment: .top, spacing: 14) {
             Group {
                 if store.job?.projectID == project.id && store.job?.reading == passage.text {
@@ -634,13 +637,19 @@ struct PassageRow: View {
                     }
                     .font(.system(size: 12)).foregroundStyle(Color.accentText)
                 }
-                if count > 1 {
+                if passage.outdated {
+                    Label("Made with earlier settings. New take uses the current ones.", systemImage: "clock.arrow.circlepath")
+                        .font(.system(size: 12)).foregroundStyle(Color.accentText)
+                }
+                if let i = passage.readingIndex, readings.count > 1 || !passage.current {
                     HStack(spacing: 2) {
-                        Button { store.selectTake(take - 1, for: passage) } label: { Image(systemName: "chevron.left") }
-                            .disabled(take == 0).accessibilityLabel("Previous take")
-                        Text("Take \(take + 1) of \(count)").monospacedDigit()
-                        Button { store.selectTake(take + 1, for: passage) } label: { Image(systemName: "chevron.right") }
-                            .disabled(take >= count - 1).accessibilityLabel("Next take")
+                        Button { store.select(readings[i - 1], for: passage) } label: { Image(systemName: "chevron.left") }
+                            .disabled(i == 0).accessibilityLabel("Previous take")
+                        Text("Take \(i + 1) of \(readings.count)").monospacedDigit()
+                        Button { store.select(readings[i + 1], for: passage) } label: { Image(systemName: "chevron.right") }
+                            .disabled(i >= readings.count - 1).accessibilityLabel("Next take")
+                        Text("\(readings[i].settingsLabel) · \(store.voice(readings[i].voiceID)?.name ?? "Deleted voice")")
+                            .lineLimit(1).truncationMode(.tail).padding(.leading, 6)
                     }
                     .font(.system(size: 12)).buttonStyle(Quiet()).foregroundStyle(Color.soft).disabled(store.job != nil)
                 }
@@ -654,7 +663,7 @@ struct PassageRow: View {
                 if passage.file == nil {
                     Button("Generate") { store.generate(passage: passage) }
                 } else {
-                    Button("New take") { store.retake(passage) }.help("Read this passage again. Earlier takes are kept.")
+                    Button("New take") { store.retake(passage) }.help("Read this passage with the current settings. Earlier takes are kept.")
                     Menu {
                         Button("Export WAV…") { store.exportFile(.chapter, type: "wav", passage: passage) }
                         Button("Export MP3…") { store.exportFile(.chapter, type: "mp3", passage: passage) }
@@ -780,6 +789,11 @@ struct CollapsedRightRail: View {
                 .help("Choose current chapter or entire project")
                 .accessibilityLabel("Reading scope")
                 .accessibilityValue(whole ? "Entire project" : "Current chapter")
+                if let note = actions.outdatedNote {
+                    railButton("clock.arrow.circlepath", help: "Update. \(note)", disabled: actions.updateDisabled) {
+                        store.generate(actions.scope)
+                    }
+                }
                 accentButton(actions.primarySymbol, help: actions.primaryLabel, disabled: actions.primaryDisabled) {
                     store.performPrimary(actions)
                 }
@@ -1009,6 +1023,16 @@ struct SettingsPanel: View {
             }
             .buttonStyle(Outlined(height: 39, fill: true)).disabled(actions.previewDisabled)
             Segments(items: [(false, "Current chapter"), (true, "Entire project")], selection: $whole)
+            if let note = actions.outdatedNote {
+                HStack(spacing: 8) {
+                    Text(note).font(.system(size: 12)).foregroundStyle(Color.accentText)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Update") { store.generate(actions.scope) }
+                        .buttonStyle(Outlined(height: 28)).disabled(actions.updateDisabled)
+                        .help("Read these passages with the current settings. Earlier takes are kept.")
+                        .accessibilityLabel("Update passages from earlier settings")
+                }
+            }
             Button { store.performPrimary(actions) } label: {
                 Label(actions.primaryLabel, systemImage: actions.primarySymbol).frame(maxWidth: .infinity)
             }

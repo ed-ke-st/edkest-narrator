@@ -81,6 +81,24 @@ struct VoiceAssignment: Codable, Hashable {
     let voiceID: UUID
     var take = 0
     var count = 1
+    /// The saved reading picked for this passage, when it isn't from the current settings.
+    var pin: String?
+}
+
+/// One saved reading of a passage. The file's name is a hash, so what made it is kept here.
+struct Reading: Codable, Hashable {
+    let file: String
+    let delivery: Delivery
+    let voiceID: UUID
+    let take: Int
+    let seconds: Double
+
+    /// The style, or the expressiveness when no style matches. Pace and pauses apply to every reading.
+    var settingsLabel: String {
+        if let style = NarrationStyle.allCases.first(where: { $0.settings.delivery == delivery }) { return style.name }
+        let label = String(format: "Expressiveness %.2f", delivery.temperature)
+        return Delivery(temperature: delivery.temperature) == delivery ? label : label + ", custom sampling"
+    }
 }
 
 /// One occurrence of a line within a chapter.
@@ -112,7 +130,7 @@ struct Chapter: Codable, Identifiable, Hashable {
                   let text = item["text"] as? String, let occurrence = item["occurrence"] as? Int else { return nil }
             let rule = old[index]
             if text == rule.text { return VoiceAssignment(text: text, occurrence: occurrence, voiceID: rule.voiceID,
-                                                            take: rule.take, count: rule.count) }
+                                                            take: rule.take, count: rule.count, pin: rule.pin) }
             return VoiceAssignment(text: text, occurrence: occurrence, voiceID: rule.voiceID)
         }
         assignments = updated.isEmpty ? nil : updated
@@ -179,6 +197,87 @@ struct Project: Codable, Identifiable, Hashable {
     var created = Date()
     /// Hand-set delivery from before a style was chosen, so it can be restored.
     var customDelivery: DeliverySettings?
+    /// Every saved reading, by language and passage text.
+    var readings: [String: [Reading]]?
+    /// The reading last in use for a passage text and voice. It stays until the current settings have one.
+    var lastReading: [String: String]?
+    /// Readings picked for passages in the default voice. Assigned passages keep theirs with the voice.
+    var pins: [String: String]?
+
+    func readingKey(_ text: String) -> String { "\(language)|\(text)" }
+
+    private func lastKey(_ text: String, _ voiceID: UUID?) -> String {
+        readingKey(text) + "|" + (voiceID?.uuidString ?? "")
+    }
+
+    mutating func record(_ found: [Reading], for text: String) {
+        let key = readingKey(text), known = readings?[key] ?? []
+        let files = Set(known.map(\.file))
+        let new = found.filter { !files.contains($0.file) }
+        if new.isEmpty { return }
+        if readings == nil { readings = [:] }
+        readings?[key] = known + new
+    }
+
+    /// Remembers the reading in use, so it can stand in after the settings or voice change.
+    mutating func remember(_ file: String, for text: String, voiceID: UUID?) {
+        for key in [lastKey(text, voiceID), lastKey(text, nil)] where lastReading?[key] != file {
+            if lastReading == nil { lastReading = [:] }
+            lastReading?[key] = file
+        }
+    }
+
+    /// The reading to fall back on, from this voice if there is one.
+    func fallback(for text: String, voiceID: UUID?) -> String? {
+        lastReading?[lastKey(text, voiceID)] ?? lastReading?[lastKey(text, nil)]
+    }
+
+    func pin(for passage: Passage, in chapter: Chapter) -> String? {
+        if let rule = chapter.assignment(for: passage) { return rule.pin }
+        return pins?[readingKey(passage.text)]
+    }
+
+    /// Picks a reading of a passage in the current chapter. One from the current settings needs no pin.
+    mutating func pick(_ reading: Reading, for passage: Passage) {
+        let current = passage.currentTakes.contains(reading.file)
+        if let i = chapter.assignments?.firstIndex(where: {
+            $0.text == passage.text && $0.occurrence == passage.occurrence
+        }) {
+            if current { chapters[index].assignments?[i].take = reading.take }
+            chapters[index].assignments?[i].pin = current ? nil : reading.file
+        } else {
+            if current { takes[passage.text] = reading.take }
+            setPin(current ? nil : reading.file, for: passage.text)
+        }
+    }
+
+    mutating func setPin(_ file: String?, for text: String) {
+        var next = pins ?? [:]
+        next[readingKey(text)] = file
+        pins = next.isEmpty ? nil : next
+    }
+
+    /// Prepares the take to read next with the current settings. Without one yet, the take number stands.
+    mutating func startTake(of passage: Passage) {
+        let another = !passage.currentTakes.isEmpty
+        if let i = chapter.assignments?.firstIndex(where: {
+            $0.text == passage.text && $0.occurrence == passage.occurrence
+        }), var rule = chapter.assignments?[i] {
+            if another {
+                rule.take = rule.count
+                rule.count += 1
+            }
+            rule.pin = nil
+            chapters[index].assignments?[i] = rule
+        } else {
+            if another {
+                let next = takeCount[passage.text] ?? 1
+                takes[passage.text] = next
+                takeCount[passage.text] = next + 1
+            }
+            setPin(nil, for: passage.text)
+        }
+    }
 
     var deliverySettings: DeliverySettings {
         get { DeliverySettings(speed: speed, pauses: pauses, delivery: delivery) }
@@ -778,6 +877,16 @@ struct NarrationActions {
     }
     var primarySymbol: String { complete ? "play.fill" : "waveform" }
     var primaryDisabled: Bool { scopePassages.isEmpty || busy }
+    /// Says which passages would play with something other than the current settings.
+    var outdated: Int { scopePassages.filter(\.outdated).count }
+    var outdatedNote: String? {
+        switch outdated {
+        case 0: nil
+        case 1: "1 passage uses a take from earlier settings."
+        default: "\(outdated) passages use takes from earlier settings."
+        }
+    }
+    var updateDisabled: Bool { outdated == 0 || busy }
 }
 
 /// Whether Render mix is available in either form of the singing inspector.
@@ -803,6 +912,77 @@ struct Passage: Identifiable, Hashable {
     var occurrence: Int
     var file: String?
     var seconds: Double?
+    /// The file was made with the current voice and settings.
+    var current = true
+    /// The file is an older reading that was picked on purpose.
+    var pinned = false
+    /// Names of the saved takes made with the current voice and settings.
+    var currentTakes: [String] = []
+    /// Every saved reading of this text that still exists.
+    var readings: [Reading] = []
+
+    /// Plays an earlier reading only because the current settings don't have one yet.
+    var outdated: Bool { file != nil && !current && !pinned }
+    var readingIndex: Int? {
+        guard let file else { return nil }
+        let name = URL(fileURLWithPath: file).lastPathComponent
+        return readings.firstIndex { $0.file == name }
+    }
+}
+
+/// Turns a plan into passages. Lists the readings it reports in the project and fills in the last one used
+/// where the current settings have none.
+func readPlan(_ items: [[String: Any]], for chapter: Chapter, in project: inout Project,
+              search: [(Delivery, UUID)] = [], cache: URL) -> [Passage] {
+    func reading(_ item: [String: Any], _ delivery: Delivery, _ voiceID: UUID) -> Reading? {
+        guard let file = item["file"] as? String, let take = item["take"] as? Int,
+              let seconds = item["seconds"] as? Double else { return nil }
+        return Reading(file: file, delivery: delivery, voiceID: voiceID, take: take, seconds: seconds)
+    }
+    var exists: [String: Bool] = [:]
+    func saved(_ file: String) -> Bool {
+        if let known = exists[file] { return known }
+        let found = FileManager.default.fileExists(atPath: cache.appending(path: file).path)
+        exists[file] = found
+        return found
+    }
+    let drafts = items.enumerated().map { i, item -> (Passage, UUID?) in
+        var passage = Passage(gap: item["gap"] as? Double ?? 0, id: i, text: item["text"] as? String ?? "",
+                              occurrence: item["occurrence"] as? Int ?? 0,
+                              file: item["file"] as? String, seconds: item["seconds"] as? Double)
+        let voiceID = chapter.assignment(for: passage)?.voiceID ?? project.voiceID
+        let found = (item["found"] as? [[String: Any]] ?? []).compactMap { entry -> Reading? in
+            guard let j = entry["search"] as? Int, search.indices.contains(j) else { return nil }
+            return reading(entry, search[j].0, search[j].1)
+        }
+        let takes = item["takes"] as? [[String: Any]] ?? []
+        let current = voiceID.map { voiceID in takes.compactMap { reading($0, project.delivery, voiceID) } } ?? []
+        project.record(found + current, for: passage.text)
+        passage.currentTakes = current.map(\.file)
+        passage.current = item["current"] as? Bool ?? true
+        if let file = passage.file {
+            let name = URL(fileURLWithPath: file).lastPathComponent
+            passage.pinned = !passage.current && project.pin(for: passage, in: chapter) == name
+            if passage.current { project.remember(name, for: passage.text, voiceID: voiceID) }
+        }
+        return (passage, voiceID)
+    }
+    // Fill in after every line is recorded, so repeated lines see the same list.
+    return drafts.map { passage, voiceID in
+        var passage = passage
+        passage.readings = (project.readings?[project.readingKey(passage.text)] ?? []).filter { saved($0.file) }
+        if passage.file == nil {
+            let last = project.fallback(for: passage.text, voiceID: voiceID)
+            if let reading = passage.readings.first(where: { $0.file == last }) ?? passage.readings.last {
+                passage.file = cache.appending(path: reading.file).path
+                passage.seconds = reading.seconds
+                passage.current = false
+                // Playback and export ask for the remembered one.
+                if reading.file != last { project.remember(reading.file, for: passage.text, voiceID: voiceID) }
+            }
+        }
+        return passage
+    }
 }
 
 struct Job {
@@ -866,6 +1046,7 @@ final class Store: ObservableObject {
     private var planTasks: [UUID: Task<Void, Never>] = [:]
     private var planNumber: [UUID: Int] = [:]
     private var planned: [UUID: Int] = [:]
+    private var searchedChapters: Set<String> = []
     /// Only the newest request to listen may put its audio in the player.
     private var listenNumber = 0
     private var joinedAudio: JoinedAudio?
@@ -1253,7 +1434,7 @@ final class Store: ObservableObject {
             let id = project.id
             // Audio already in the player no longer matches these settings.
             if player.key == "joined", let joined = joinedAudio, id == joined.projectID, let last = before[id],
-               last.speed != project.speed || last.pauses != project.pauses || last.takes != project.takes
+               last.speed != project.speed || last.pauses != project.pauses || last.takes != project.takes || last.pins != project.pins
                 || last.delivery != project.delivery || last.voiceID != project.voiceID
                 || playingEditionsChanged(from: last.editions, to: project.editions, playing: joined.chapterIDs) { player.stop() }
             saving = true
@@ -2508,9 +2689,8 @@ final class Store: ObservableObject {
 
     private func request(_ project: Project) -> [String: Any] {
         var out: [String: Any] = [
-            "language": project.language, "variants": project.takes,
-            "settings": ["temperature": project.delivery.temperature, "top_p": project.delivery.topP,
-                         "top_k": Int(project.delivery.topK), "repetition_penalty": project.delivery.repetition],
+            "language": project.language, "variants": project.takes, "counts": project.takeCount,
+            "settings": settings(project.delivery),
         ]
         if let voice = voice(project.voiceID) {
             out["voice"] = ["audio": audio(of: voice).path, "text": voice.text]
@@ -2520,7 +2700,10 @@ final class Store: ObservableObject {
 
     private func chapterBody(_ chapter: Chapter, in project: Project) -> [String: Any] {
         let assignments: [[String: Any]] = (chapter.assignments ?? []).enumerated().map { index, rule in
-            var item: [String: Any] = ["text": rule.text, "occurrence": rule.occurrence, "variant": rule.take, "ruleIndex": index]
+            var item: [String: Any] = ["text": rule.text, "occurrence": rule.occurrence, "variant": rule.take,
+                                       "count": rule.count, "ruleIndex": index]
+            if let pin = rule.pin { item["pin"] = pin }
+            if let last = project.fallback(for: rule.text, voiceID: rule.voiceID) { item["last"] = last }
             if let voice = voice(rule.voiceID) {
                 item["voice"] = ["audio": audio(of: voice).path, "text": voice.text]
             } else {
@@ -2538,7 +2721,34 @@ final class Store: ObservableObject {
         var out = request(project)
         out["chapters"] = (scope == .chapter ? [project.chapter] : project.chapters)
             .map { chapterBody($0, in: project) }
+        let scoped = (scope == .chapter ? [project.chapter] : project.chapters).flatMap { passages[$0.id] ?? [] }
+        out["readings"] = choices(Set(scoped.map(\.text)), in: project)
         return out
+    }
+
+    /// The picked and last used readings of passages in the default voice.
+    private func choices(_ texts: Set<String>, in project: Project) -> [String: [String: String]] {
+        var out: [String: [String: String]] = [:]
+        for text in texts {
+            var choice: [String: String] = [:]
+            choice["pin"] = project.pins?[project.readingKey(text)]
+            choice["last"] = project.fallback(for: text, voiceID: project.voiceID)
+            if !choice.isEmpty { out[text] = choice }
+        }
+        return out
+    }
+
+    /// Settings that readings from before the list may have used: the current ones, every style and Custom.
+    private func likelySettings(_ project: Project) -> [(Delivery, Voice)] {
+        var deliveries = [project.delivery]
+        for delivery in NarrationStyle.allCases.map(\.settings.delivery) + [project.customDelivery?.delivery].compactMap({ $0 })
+        where !deliveries.contains(delivery) { deliveries.append(delivery) }
+        return voices.flatMap { voice in deliveries.map { ($0, voice) } }
+    }
+
+    private func settings(_ delivery: Delivery) -> [String: Any] {
+        ["temperature": delivery.temperature, "top_p": delivery.topP,
+         "top_k": Int(delivery.topK), "repetition_penalty": delivery.repetition]
     }
 
     /// Refreshes the passage list of every chapter whose text, voice or settings changed.
@@ -2551,6 +2761,7 @@ final class Store: ObservableObject {
             hasher.combine(project.ends(chapter))
             hasher.combine(project.delivery)
             hasher.combine(project.takes)
+            hasher.combine(project.pins)
             hasher.combine(voice(project.voiceID))
             for rule in chapter.assignments ?? [] { hasher.combine(voice(rule.voiceID)) }
             let key = hasher.finalize()
@@ -2569,7 +2780,17 @@ final class Store: ObservableObject {
         planTasks[id] = Task {
             if delay { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
-            let body = request(project).merging(chapterBody(chapter, in: project)) { _, value in value }
+            var body = request(project).merging(chapterBody(chapter, in: project)) { _, value in value }
+            let prefix = project.readingKey("")
+            body["readings"] = (project.pins ?? [:]).reduce(into: [String: [String: String]]()) { out, pin in
+                if pin.key.hasPrefix(prefix) { out[String(pin.key.dropFirst(prefix.count))] = ["pin": pin.value] }
+            }
+            // Once per chapter and launch, look for readings made before the project listed them.
+            let searched = "\(project.language)|\(id)"
+            let search = searchedChapters.contains(searched) ? [] : likelySettings(project)
+            body["search"] = search.map { delivery, voice in
+                ["settings": settings(delivery), "voice": ["audio": audio(of: voice).path, "text": voice.text]] as [String: Any]
+            }
             engine.send("plan", body) { event in
                 guard self.planNumber[id] == number else { return }
                 if event.name == "error" { self.problem = event.message; return }
@@ -2579,12 +2800,17 @@ final class Store: ObservableObject {
                     self.projects[i].editions[project.language]?[j].applyAssignments(
                         rules, review: event.data["review"] as? [[String: Any]] ?? [])
                 }
+                self.searchedChapters.insert(searched)
                 let items = event.data["passages"] as? [[String: Any]] ?? []
-                self.passages[id] = items.enumerated().map { i, item in
-                    Passage(gap: item["gap"] as? Double ?? 0, id: i, text: item["text"] as? String ?? "",
-                            occurrence: item["occurrence"] as? Int ?? 0,
-                            file: item["file"] as? String, seconds: item["seconds"] as? Double)
-                }
+                guard let i = self.projects.firstIndex(where: { $0.id == project.id }) else { return }
+                var next = self.projects[i]
+                // The project may have switched language since.
+                let shown = next.language
+                next.language = project.language
+                guard let latest = next.chapters.first(where: { $0.id == id }) else { return }
+                self.passages[id] = readPlan(items, for: latest, in: &next, search: search.map { ($0, $1.id) }, cache: self.cache)
+                next.language = shown
+                if next != self.projects[i] { self.projects[i] = next }
             }
         }
     }
@@ -2662,8 +2888,7 @@ final class Store: ObservableObject {
         var project = current
         project.chapters[project.index].assign(voiceID, to: passage)
         player.stop()
-        passages[project.chapter.id]?[passage.id].file = nil
-        passages[project.chapter.id]?[passage.id].seconds = nil
+        passages[project.chapter.id]?[passage.id].current = false
         current = project
     }
 
@@ -2697,48 +2922,38 @@ final class Store: ObservableObject {
         engine.cancel()
     }
 
-    func selectTake(_ take: Int, for passage: Passage) {
+    /// Uses a saved reading for this passage. The project's settings stay as they are.
+    func select(_ reading: Reading, for passage: Passage) {
         var project = current
-        if let i = project.chapter.assignments?.firstIndex(where: {
-            $0.text == passage.text && $0.occurrence == passage.occurrence
-        }) {
-            project.chapters[project.index].assignments?[i].take = take
-        } else {
-            project.takes[passage.text] = take
-        }
+        project.pick(reading, for: passage)
+        project.remember(reading.file, for: passage.text,
+                         voiceID: project.chapter.assignment(for: passage)?.voiceID ?? project.voiceID)
         current = project
     }
 
+    /// Reads a passage again with the current settings. Every earlier reading is kept.
     func retake(_ passage: Passage) {
         guard job == nil else { return }
         var project = current
-        let text = passage.text
-        let oldChapter = project.chapter
-        let (oldTake, oldCount) = (project.takes[text], project.takeCount[text])
-        let next = oldCount ?? 1
-        if let i = oldChapter.assignments?.firstIndex(where: {
-            $0.text == text && $0.occurrence == passage.occurrence
-        }), var rule = oldChapter.assignments?[i] {
-            rule.take = rule.count
-            rule.count += 1
-            project.chapters[project.index].assignments?[i] = rule
-        } else {
-            project.takes[text] = next
-            project.takeCount[text] = next + 1
-        }
+        let text = passage.text, before = project, old = project.chapter
+        project.startTake(of: passage)
         current = project
         var body = body(project, .chapter)
         body["onlyIndex"] = passage.id
         let id = project.id
         start(project, body, title: "New take", total: 1, undo: { [weak self] in
             guard let self, let i = self.projects.firstIndex(where: { $0.id == id }) else { return }
-            if oldChapter.assignment(for: passage) != nil {
-                guard let j = self.projects[i].editions[project.language]?.firstIndex(where: { $0.id == oldChapter.id }) else { return }
-                self.projects[i].editions[project.language]?[j].assignments = oldChapter.assignments
+            if old.assignment(for: passage) != nil {
+                guard let j = self.projects[i].editions[project.language]?.firstIndex(where: { $0.id == old.id }) else { return }
+                self.projects[i].editions[project.language]?[j].assignments = old.assignments
                 return
             }
-            self.projects[i].takes[text] = oldTake
-            self.projects[i].takeCount[text] = oldCount
+            self.projects[i].takes[text] = before.takes[text]
+            self.projects[i].takeCount[text] = before.takeCount[text]
+            let key = before.readingKey(text)
+            var pins = self.projects[i].pins ?? [:]
+            pins[key] = before.pins?[key]
+            self.projects[i].pins = pins.isEmpty ? nil : pins
         })
     }
 
@@ -2769,13 +2984,15 @@ final class Store: ObservableObject {
     private func audioInputs(_ project: Project, _ scope: Scope) -> NSDictionary {
         var out = request(project)
         out["defaultVoiceID"] = project.voiceID?.uuidString
+        out["pins"] = project.pins ?? [:]
         var voiceIDs = [project.voiceID]
         out["chapters"] = (scope == .chapter ? [project.chapter] : project.chapters).map { chapter -> [String: Any] in
             let rules = (chapter.assignments ?? []).sorted { ($0.text, $0.occurrence) < ($1.text, $1.occurrence) }
             voiceIDs += rules.map { rule -> UUID? in rule.voiceID }
             return ["id": chapter.id.uuidString, "text": chapter.text, "ending": project.ends(chapter),
                     "rules": rules.map { rule -> [Any] in
-                        [rule.text, rule.occurrence, rule.take, voice(rule.voiceID)?.text ?? "", rule.voiceID.uuidString]
+                        [rule.text, rule.occurrence, rule.take, voice(rule.voiceID)?.text ?? "", rule.voiceID.uuidString,
+                         rule.pin ?? ""]
                     }]
         }
         // A trimmed or replaced recording can keep its file name.
@@ -2860,6 +3077,11 @@ final class Store: ObservableObject {
         let file = "\(title) \(project.language.uppercased())"
         panel.nameFieldStringValue = file.replacingOccurrences(of: "[/:]", with: "-", options: .regularExpression) + "." + type
         panel.allowedContentTypes = [type == "mp3" ? .mp3 : .wav]
+        let older = (passage.map { [$0] } ?? passages(scope)).filter(\.outdated).count
+        if older > 0 {
+            panel.message = older == 1 ? "1 passage uses a take from earlier settings."
+                : "\(older) passages use takes from earlier settings."
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         export(project, request, title: title, to: url) {
             NSWorkspace.shared.activateFileViewerSelecting([$0])

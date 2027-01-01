@@ -10,6 +10,10 @@ Native default-voice retakes are keyed by passage text within a project. An expl
 
 Each chapter can carry an optional `assignments` array. Each entry contains the planned `text`, zero-based `occurrence` among identical passages in that chapter, a `voice` object with audio path and transcript, and a `variant` number. The same mapping applies to plan, generate and export. A single-passage request can use `onlyIndex` for the index in the plan.
 
+A native plan lists the saved `takes` of each passage for the current voice and settings. `variants` and `counts` give the chosen take and how many may exist. If the chosen number has no audio, the latest saved take is used. `readings` maps passage text to a `pin` or `last` file name, and an assignment can carry the same fields. A `pin` is a reading the user picked. It wins over the current settings and is not generated again. A `last` reading is used only when the current settings have none, and generating replaces it. A request with `onlyIndex` reads the exact take and ignores both. In a plan, `current` is false when the file comes from other settings or another voice.
+
+Cache file names are hashes, so the project records the voice, settings and take of each reading. `search` in a plan lists settings and voices to try, which finds readings made before the project kept that list.
+
 After an edit, Native can send the previous chapter as `previousText` alongside the original assignments. The plan returns updated assignments. Studio accepts a parallel `previousTexts` array with one previous chapter or null per chapter. Both workers match unchanged and moved passages and carry the speaker forward on one-to-one replacements and splits.
 
 A repeated or merged line can leave more than one possible speaker. The native plan then keeps the likeliest one and lists those passages in `review` as `text` and `occurrence` pairs. Native saves the list with the chapter and sends it back as `review` on later edits, so a flag follows its line until the user picks or keeps a voice. Studio uses the same matching and does not show the list yet.

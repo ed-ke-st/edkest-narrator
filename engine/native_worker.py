@@ -4,7 +4,7 @@ The core handles synthesis, segmentation and audio cleanup. This worker manages
 passage planning, individual takes, generation, cancellation and exports.
 """
 from pathlib import Path
-import fcntl, gc, json, os, queue, sys, threading, traceback, uuid
+import fcntl, gc, json, os, queue, re, sys, threading, traceback, uuid
 
 # Libraries print to stdout. Keep the real one for the protocol and send the rest to stderr.
 WIRE = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
@@ -54,9 +54,24 @@ def chapter_assignments(chapter, part):
     return rules
 
 
+class Choice:
+    """Which reading of a passage to use."""
+    def __init__(self, source, variant, count=None):
+        self.variant = int(variant)  # The take to read next with the current settings.
+        self.count = count           # Takes that may exist, or None to consider only `variant`.
+        self.pin = source.get("pin")    # A reading the user picked, whatever its settings.
+        self.last = source.get("last")  # Used when the current settings have no reading yet.
+
+    def takes(self):
+        if self.count is None:
+            return [self.variant]
+        return range(max(int(self.count), self.variant + 1))
+
+
 def passages_of(req):
     """One text, or several chapters read as one piece."""
     out = []
+    readings = {} if "preview" in req else req.get("readings") or {}
     for chapter in req.get("chapters") or [req]:
         part = split(chapter["text"], chapter.get("ending", True))
         if part and out:
@@ -64,8 +79,13 @@ def passages_of(req):
         for text, gap, occurrence, assignment in n.assigned_passages(
                 part, chapter_assignments(chapter, part), req.get("preview")):
             voice = assignment["voice"] if assignment else req.get("voice")
-            variant = assignment.get("variant", 0) if assignment else (req.get("variants") or {}).get(text, 0)
-            out.append((text, gap, occurrence, voice, int(variant)))
+            if assignment:
+                source = {} if "preview" in req else assignment
+                choice = Choice(source, assignment.get("variant", 0), assignment.get("count"))
+            else:
+                choice = Choice(readings.get(text) or {}, (req.get("variants") or {}).get(text, 0),
+                                (req.get("counts") or {}).get(text))
+            out.append((text, gap, occurrence, voice, choice))
     return out
 
 
@@ -129,6 +149,32 @@ def saved(path):
         return None
 
 
+def recorded(name):
+    """A saved reading by file name, if it is still in the cache."""
+    if not isinstance(name, str) or not re.fullmatch(r"[0-9a-f]{24}\.wav", name):
+        return None
+    path = n.CACHE / name
+    return path if saved(path) else None
+
+
+def current_takes(refkey, code, text, opts, choice):
+    """Saved takes made with exactly these settings, by take number."""
+    if not refkey:
+        return {}
+    paths = {take: passage_file(refkey, code, text, opts, take)[0] for take in choice.takes()}
+    return {take: path for take, path in paths.items() if saved(path)}
+
+
+def chosen_take(takes, choice):
+    return choice.variant if choice.variant in takes else max(takes, default=None)
+
+
+def resolve(takes, choice):
+    """The reading to play: the user's pick, then the current settings, then the last one used."""
+    take = chosen_take(takes, choice)
+    return recorded(choice.pin) or takes.get(take) or recorded(choice.last)
+
+
 class Reader(n.Reader):
     def __init__(self):
         super().__init__(None, None)
@@ -158,14 +204,21 @@ def op_plan(req):
     opts = options(req)
     keys = {}
     out = []
-    for i, (text, gap, occurrence, voice, variant) in enumerate(passages_of(req)):
-        item = dict(index=i, text=text, gap=gap, occurrence=occurrence, variant=variant)
-        refkey = lookup_voice(keys, voice, reference_key)
-        if refkey:
-            path, _ = passage_file(refkey, req["language"], text, opts, item["variant"])
-            seconds = saved(path)
-            if seconds:
-                item.update(file=str(path), seconds=seconds)
+    code = req["language"]
+    # Settings and voices that older readings may have been made with, tried once per chapter.
+    searches = [(options(search), lookup_voice(keys, search.get("voice"), reference_key))
+                for search in req.get("search") or []]
+    for i, (text, gap, occurrence, voice, choice) in enumerate(passages_of(req)):
+        item = dict(index=i, text=text, gap=gap, occurrence=occurrence, variant=choice.variant)
+        takes = current_takes(lookup_voice(keys, voice, reference_key), code, text, opts, choice)
+        path = resolve(takes, choice)
+        if path:
+            item.update(file=str(path), seconds=saved(path), current=path in takes.values())
+        item["takes"] = [dict(take=take, file=path.name, seconds=saved(path)) for take, path in takes.items()]
+        if searches:
+            item["found"] = [dict(search=j, take=take, file=path.name, seconds=saved(path))
+                             for j, (given, refkey) in enumerate(searches)
+                             for take, path in current_takes(refkey, code, text, given, choice).items()]
         out.append(item)
     result = dict(passages=out)
     if "previousText" in req:
@@ -189,13 +242,19 @@ def op_generate(req):
         except BlockingIOError:
             raise ValueError("Another reading is running in the Narrator folder. Let it finish first.")
         refs = {}
-        for i, (text, _, _, voice, variant) in enumerate(passages):
+        for i, (text, _, _, voice, choice) in enumerate(passages):
             if "onlyIndex" in req and i != req["onlyIndex"]:
                 continue
             if only is not None and text not in only:
                 continue
-            ref, script, refkey = lookup_voice(refs, voice, reference)
-            path, seed = passage_file(refkey, code, text, opts, variant)
+            path = None if "onlyIndex" in req else recorded(choice.pin)
+            if not path:
+                ref, script, refkey = lookup_voice(refs, voice, reference)
+                variant = choice.variant
+                if "onlyIndex" not in req:
+                    take = chosen_take(current_takes(refkey, code, text, opts, choice), choice)
+                    variant = variant if take is None else take
+                path, seed = passage_file(refkey, code, text, opts, variant)
             seconds = saved(path)
             if not seconds:
                 if cancelled.is_set():
@@ -240,12 +299,10 @@ def op_export(req):
     pauses = min(4., max(0., float(req.get("pauses", 1))))
     def blocks():
         keys = {}
-        for text, gap, _, voice, variant in passages:
+        for text, gap, _, voice, choice in passages:
             refkey = lookup_voice(keys, voice, reference_key)
-            if not refkey:
-                raise ValueError("Generate the audio first.")
-            path, _ = passage_file(refkey, req["language"], text, opts, variant)
-            if not saved(path):
+            path = resolve(current_takes(refkey, req["language"], text, opts, choice), choice)
+            if not path:
                 raise ValueError("Some passages haven't been generated yet.")
             if not single:
                 yield np.zeros(round(n.RATE * gap * pauses * speed), np.float32)

@@ -192,8 +192,11 @@ def rebase_voices(before, after, assignments, review=()):
         i = source.get(j)
         if i is not None and speakers[i]:
             updated = dict(speakers[i], text=text, occurrence=occurrence)
-            if a[i] != text and "variant" in updated:
-                updated["variant"] = 0
+            if a[i] != text:
+                if "variant" in updated:
+                    updated["variant"] = 0
+                for key in ("count", "pin", "last"):  # These belong to the old words.
+                    updated.pop(key, None)
             result.append(updated)
         if j in unsure or (i is not None and old[i] in pending):
             flagged.append(dict(text=text, occurrence=occurrence))
