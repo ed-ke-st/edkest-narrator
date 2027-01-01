@@ -36,7 +36,7 @@ See the [changelog](CHANGELOG.md) and [open issues](https://github.com/ed-ke-st/
 | Best for | Editing long readings passage by passage | Comparing complete takes and exporting chapter files |
 | Build | Apple command line tools | Apple command line tools, native Node 24 and npm |
 | Scripts | English, Russian, German, French, Spanish, Italian, Portuguese | English and Russian |
-| Delivery | Pace, pause multiplier, final pause, sampling controls | Pace, paragraph pause in seconds, take number |
+| Delivery | Style presets, pace, pause multiplier, final pause, sampling controls | Pace, paragraph pause in seconds, take number |
 | Retakes | Audition a single passage and keep earlier versions | Preview selected text or render a fresh take |
 | Files | WAV or MP3 with optional author and cover art | WAV and MP3, with separate WAVs for a multichapter job |
 

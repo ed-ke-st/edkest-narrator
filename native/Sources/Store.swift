@@ -18,6 +18,44 @@ struct Delivery: Codable, Hashable {
     var repetition = 1.5
 }
 
+/// The delivery settings a style sets together. Takes, voices and the script stay as they are.
+struct DeliverySettings: Codable, Hashable {
+    var speed = 1.0
+    var pauses = 1.0
+    var delivery = Delivery()
+}
+
+enum NarrationStyle: String, CaseIterable, Identifiable {
+    case neutral, calm, clear, energetic
+
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .neutral: "Neutral"
+        case .calm: "Calm storytelling"
+        case .clear: "Clear instruction"
+        case .energetic: "Energetic announcement"
+        }
+    }
+    var summary: String {
+        switch self {
+        case .neutral: "The original pace, pauses and expressiveness."
+        case .calm: "A slower pace, longer pauses and a steadier reading."
+        case .clear: "A slightly slower pace, longer pauses and the steadiest reading."
+        case .energetic: "A faster pace, shorter pauses and a more varied reading."
+        }
+    }
+    /// Values sit on the sliders' steps. Advanced sampling keeps its defaults.
+    var settings: DeliverySettings {
+        switch self {
+        case .neutral: DeliverySettings()
+        case .calm: DeliverySettings(speed: 0.9, pauses: 1.4, delivery: Delivery(temperature: 0.6))
+        case .clear: DeliverySettings(speed: 0.95, pauses: 1.2, delivery: Delivery(temperature: 0.45))
+        case .energetic: DeliverySettings(speed: 1.1, pauses: 0.8, delivery: Delivery(temperature: 0.95))
+        }
+    }
+}
+
 struct Script: Codable, Identifiable, Hashable {
     var id = UUID()
     var title = ""
@@ -139,6 +177,25 @@ struct Project: Codable, Identifiable, Hashable {
     var takes: [String: Int] = [:]
     var takeCount: [String: Int] = [:]
     var created = Date()
+    /// Hand-set delivery from before a style was chosen, so it can be restored.
+    var customDelivery: DeliverySettings?
+
+    var deliverySettings: DeliverySettings {
+        get { DeliverySettings(speed: speed, pauses: pauses, delivery: delivery) }
+        set { (speed, pauses, delivery) = (newValue.speed, newValue.pauses, newValue.delivery) }
+    }
+    /// The style these settings match, or nil when they were set by hand.
+    var style: NarrationStyle? { NarrationStyle.allCases.first { $0.settings == deliverySettings } }
+
+    mutating func use(_ style: NarrationStyle) {
+        if self.style == nil { customDelivery = deliverySettings }
+        deliverySettings = style.settings
+    }
+
+    mutating func restoreCustomDelivery() {
+        guard style != nil, let customDelivery else { return }
+        deliverySettings = customDelivery
+    }
 
     var displayTitle: String { title.isEmpty ? "Untitled project" : title }
     var chapters: [Chapter] {

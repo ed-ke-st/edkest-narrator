@@ -8,14 +8,15 @@ const handlers={},syncHandlers={}
 const ipcMain={handle:(k,v)=>handlers[k]=v,on:(k,v)=>syncHandlers[k]=v}
 const wc={mainFrame:{},setWindowOpenHandler(){},on(){},session:{setPermissionCheckHandler(){},setPermissionRequestHandler(){}}}
 const event={sender:wc,senderFrame:wc.mainFrame}
-const trash=[]
+const trash=[],copied=[]
+const clipboard={writeText:text=>{copied.push(text)}}
 const shell={trashItem:path=>{trash.push(path);fs.unlinkSync(path)}}
 const app={getPath:()=>temp,requestSingleInstanceLock:()=>true,on(){},whenReady:()=>({then:fn=>fn()})}
 class BrowserWindow{webContents=wc;loadFile(){}on(){}}
 try{
   fs.mkdirSync(join(root,'Runtime','bin'),{recursive:true})
   fs.writeFileSync(join(root,'Runtime','bin','python'),'')
-  vm.runInNewContext(fs.readFileSync(join(appDir,'main.cjs'),'utf8'),{Buffer,__dirname:appDir,require:name=>name==='electron'?{app,ipcMain,BrowserWindow,shell}:require(name.startsWith('./')?join(appDir,name):name)})
+  vm.runInNewContext(fs.readFileSync(join(appDir,'main.cjs'),'utf8'),{Buffer,__dirname:appDir,require:name=>name==='electron'?{app,ipcMain,BrowserWindow,shell,clipboard}:require(name.startsWith('./')?join(appDir,name):name)})
   const draft=handlers.init(event)
   assert.equal(draft.voices.length,0)
   assert.equal(draft.projects[0].voice,null)
@@ -23,6 +24,9 @@ try{
   draft.projects[0].scripts.en[0]='A new script'
   handlers.save(event,draft)
   assert.equal(handlers.init(event).projects[0].scripts.en[0],'A new script')
+  // The page has no clipboard permission, so the main process copies the prompt.
+  handlers.copyMarkerPrompt(event)
+  assert.deepEqual(copied,[fs.readFileSync(join(__dirname,'..','engine','marker-prompt.txt'),'utf8').trim()])
   const bytes=Buffer.alloc(480044)
   bytes.write('RIFF',0);bytes.write('WAVE',8)
   const id=handlers.record(event,bytes)

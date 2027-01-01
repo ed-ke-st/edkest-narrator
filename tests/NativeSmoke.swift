@@ -35,6 +35,24 @@ struct NativeSmoke {
         precondition(loaded == book && loaded.editions["en"]?.count == 2)
         precondition(loaded.chapter.assignment(for: line)?.voiceID == voice)
         precondition(loaded.chapter.assignment(for: Passage(id: 0, text: line.text, occurrence: 0)) == nil)
+        // Styles change only the delivery, and hand-set values can be restored after saving.
+        precondition(book.style == .neutral && Set(NarrationStyle.allCases.map(\.settings)).count == NarrationStyle.allCases.count)
+        var styled = book
+        styled.use(.calm)
+        precondition(styled.style == .calm && styled.customDelivery == nil && styled.speed == 0.9)
+        styled.deliverySettings = book.deliverySettings
+        precondition(styled == book)
+        styled.speed = 1.2
+        styled.delivery.topK = 20
+        let custom = styled.deliverySettings
+        precondition(styled.style == nil)
+        styled.use(.clear)
+        styled.use(.energetic)
+        styled = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(styled))
+        precondition(styled.style == .energetic && styled.delivery.topK == 50 && styled.customDelivery == custom)
+        precondition(styled.takes == book.takes && styled.takeCount == book.takeCount && styled.editions == book.editions)
+        styled.restoreCustomDelivery()
+        precondition(styled.style == nil && styled.deliverySettings == custom)
         let legacy = try JSONDecoder().decode(Chapter.self, from: JSONEncoder().encode(first))
         precondition(legacy.assignments == nil)
         var edited = loaded.chapter

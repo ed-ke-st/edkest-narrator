@@ -921,18 +921,29 @@ struct SettingsPanel: View {
 
     @ViewBuilder
     private func delivery(_ project: Project) -> some View {
-        let changed = project.delivery != Delivery() || project.speed != 1 || project.pauses != 1
         HStack {
             Heading("Delivery")
             Spacer()
-            Button("Reset") {
-                var project = store.current
-                (project.delivery, project.speed, project.pauses) = (Delivery(), 1, 1)
-                store.current = project
-            }
-            .buttonStyle(Quiet()).disabled(!changed)
+            Button("Reset") { store.current.use(.neutral) }
+                .buttonStyle(Quiet()).disabled(project.style == .neutral)
         }
-        .padding(.bottom, 12)
+        Select(label: "Narration style", value: project.style?.name ?? "Custom") {
+            ForEach(NarrationStyle.allCases) { style in
+                Button { store.current.use(style) } label: {
+                    if project.style == style { Label(style.name, systemImage: "checkmark") } else { Text(style.name) }
+                }
+            }
+            if project.style == nil || project.customDelivery != nil {
+                Divider()
+                Button { store.current.restoreCustomDelivery() } label: {
+                    if project.style == nil { Label("Custom", systemImage: "checkmark") } else { Text("Custom") }
+                }
+            }
+        }
+        .padding(.top, 8)
+        Text(project.style?.summary ?? "Your own settings. They stay under Custom if you choose a style.")
+            .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 6).padding(.bottom, 14)
         VStack(spacing: 14) {
             Adjust("Pace", $store.current.speed, 0.75...1.3, 0.05, format: "%.2f×",
                        explanation: "Higher values speed up speech. 1× keeps the original speed.")
@@ -962,7 +973,7 @@ struct SettingsPanel: View {
                 .help("Adds a longer pause before the final paragraph of the last chapter.")
             }
         }
-        Text("Pace and pauses reuse your audio. Changes to sampling need a new reading.")
+        Text("Pace and pauses reuse your audio. Changes to expressiveness or advanced sampling need a new reading.")
             .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
     }
 
