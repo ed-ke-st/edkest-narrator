@@ -113,6 +113,8 @@ Read the [contribution guide](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUC
 
 [Shared engine and worker protocols](docs/engine.md) · [Release checks](docs/release.md) · [Third-party components](THIRD_PARTY.md)
 
+[Accessibility statement](ACCESSIBILITY.md)
+
 Run `zsh tools/doctor.zsh` for preflight, `zsh tools/check.zsh` for portable tests and `zsh tools/native-check.zsh` for native smoke tests and packaging. For a Studio build without launching it, run `EDKEST_NO_OPEN=1 zsh Install.command electron`. The portable suite uses Node 24, Python 3.12, NumPy, Pyphen and FFmpeg or imageio-ffmpeg. The synthetic tests cover timing and file handling. Check microphone capture and voice quality on a Mac with real recordings.
 
 ## Team credits
