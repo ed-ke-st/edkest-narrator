@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Twelve phrases to sing</title>
+<meta name="claude:search" content="A guided recorder for twelve short sung phrases, six in English and six in Russian. Each phrase has its words, a playable tune and a note chart with a syllable on every note. The singer picks a comfortable key, learns the tune, then records while a line moves across the chart like karaoke and a dot shows their pitch. Takes can be replayed and redone, then saved together as WAV files in one zip.">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1d0d18);--ink:light-dark(#2a0f22,#fbeaf3);--soft:light-dark(#6d4b62,#cfafc2);--top:light-dark(#ffc9dc,#4a1636);--line:light-dark(#ecd3df,#4b2c40);--bar:light-dark(#b3124f,#ff8fb5);--on:light-dark(#1747d1,#ffe07a);--btn:light-dark(#2a0f22,#fbeaf3);--btnink:light-dark(#fff,#2a0f22)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,5vw,56px) max(5vw,16px)}.in{max-width:900px;margin:auto}
+.top{background:var(--top)}h1{font-size:clamp(34px,7vw,52px);line-height:1.05;margin:0 0 14px;font-weight:800}
+h2{font-size:28px;line-height:1.15;margin:0 0 14px}p{margin:0 0 12px;max-width:65ch}
+ol,ul{margin:0;padding-left:1.3em;max-width:65ch}li{margin-bottom:9px}
+.key{position:sticky;top:0;z-index:2;background:var(--bg);border-block:1px solid var(--line);padding:10px max(5vw,16px)}
+.key .in{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{font:600 16px Figtree,system-ui,sans-serif;min-height:44px;padding:8px 16px;border-radius:22px;border:1.5px solid var(--btn);background:none;color:var(--ink);cursor:pointer}
+button[aria-pressed=true],.play{background:var(--btn);color:var(--btnink)}button:disabled{opacity:.4}
+button:focus-visible{outline:3px solid var(--on);outline-offset:2px}
+.shift{display:flex;gap:6px;align-items:center;margin-left:auto}.shift button{width:44px;padding:0}.shift span{min-width:5.2em;text-align:center;font-size:15px}
+article{padding:30px 0;border-bottom:1px solid var(--line);scroll-margin-top:120px}article:last-child{border:0}
+h3{font-size:24px;line-height:1.2;margin:0 0 4px}h3 b{color:var(--bar);margin-right:.35em}
+.how{color:var(--soft);margin:0 0 4px}svg{display:block;width:100%;height:150px;margin:10px 0}
+.warn{border:2px solid var(--bar);border-radius:14px;padding:12px 16px}details{margin-top:14px}summary{cursor:pointer;font-weight:600;min-height:44px;padding:10px 0}
+.wired{display:flex;gap:12px;align-items:center;min-height:44px}.wired input{width:24px;height:24px;flex:none;accent-color:var(--bar)}
+.say{min-height:1.5em;margin:10px 0 0;font-weight:600}.rec{border-color:var(--bar)}.rec.live{background:var(--bar);color:light-dark(#fff,#2a0f22)}.ok{color:var(--bar);font-size:16px;white-space:nowrap}
+line{stroke:var(--on);stroke-width:3}circle{fill:var(--ink);stroke:var(--bg);stroke-width:2}
+.acts{display:flex;gap:8px;flex-wrap:wrap}
+rect.n{fill:var(--bar)}rect.on{fill:var(--on)}text{fill:var(--ink);font:600 14px Figtree,system-ui,sans-serif}text.p{fill:var(--soft);font-weight:400;font-size:13px}
+</style></head><body>
+<header class="band top"><div class="in"><h1>Twelve phrases to sing</h1>
+<p>Edward is asking you to sing twelve short phrases, six in English and six in Russian, and record them right here on your phone or computer. Your recordings will be used to test how well a singing app he is building hears pitch and notes.</p>
+<p><strong>Before you start, please tell Edward you agree to that use.</strong> He keeps the recordings on his own computer and won't publish them.</p></div></header>
+<section class="band"><div class="in"><h2>How to record</h2>
+<p id="nosave" class="warn" hidden>This view can't save recordings, so please don't record here. Ask Edward for a link that can.</p><ol>
+<li>Open this page in Safari or Chrome, in a quiet room with fans and music off.</li>
+<li>Put the phone about a hand's length from your mouth, slightly to one side. Don't use Bluetooth earphones, because their microphone sounds poor.</li>
+<li>Play the tune until you know it, then tap Record and allow the microphone.</li>
+<li>You'll hear the first note, then a silent countdown. Sing when the line reaches the first bar, and follow it across.</li>
+<li>Listen back. If you hear a slip or a noise, record it again. The newest take is the one that's kept.</li></ol>
+<p style="margin-top:14px">Please keep the tune and the words as they are. Sing naturally, with no backing, echo or effects.</p>
+<details><summary>If the microphone doesn't work here</summary><p>Use your phone's voice recorder instead. On an iPhone, first go to Settings, Apps, Voice Memos, Audio Quality and choose Lossless. Make one recording per phrase, named 01 to 12. Stop the tune before you record, and leave a second of silence before and after you sing.</p></details></div></section>
+<div class="key"><div class="in"><button id="low">Lower voice</button><button id="high">Higher voice</button>
+<div class="shift"><button id="down" aria-label="Lower the key by a semitone">−</button><span id="shift" aria-live="polite"></span><button id="up" aria-label="Raise the key by a semitone">+</button></div></div></div>
+<main class="band" style="padding-top:20px"><div class="in"><p>Choose the voice and key that feel easy, and use them for all twelve. You'll hear clicks first, then the tune. Each bar is a note: higher bars are higher notes, and longer bars are held longer.</p>
+<label class="wired"><input type="checkbox" id="wired"><span>I'm wearing wired headphones, so play the tune while I sing</span></label><div id="list"></div></div></main>
+<section class="band top"><div class="in"><h2>Send the recordings</h2>
+<p id="sum"></p><p>Your takes stay in this browser until you save them. Save puts them in one file, twelve-phrases.zip. Send it to Edward by email, a shared folder, or as a file in a chat app.</p>
+<div class="acts"><button class="play" id="save">Save recordings</button><button id="share" hidden>Send recordings</button><button id="clear">Delete all takes</button></div><p id="saved" role="status" style="margin-top:12px"></p></div></section>
+<script>{
+const P=[
+{t:'Slowly the evening moves over the water',h:'Slow and connected',b:84,c:3,s:'Slow:7:1 ly:4:1 the:2:1 eve:4:1 ning:5:1 moves:7:1 o:9:1 ver:7:1 the:4:1 wa:2:2 ter:0:4'},
+{t:'Pick up the packet, put it back quickly',h:'Fast, with crisp consonants',b:112,c:4,s:'Pick:0:.5 up:0:.25 the:2:.25 pack:4:.5 et:7:.5 put:5:.5 it:4:.5 back:2:1 quick:4:.5 ly:0:1'},
+{t:'One more day, one more day',h:'Every note is the same pitch',b:92,c:4,s:'One:5:1 more:5:1 day:5:2 one:5:1 more:5:1 day:5:2'},
+{t:'Oh, carry me home',h:'Slide smoothly through several notes on “oh” and “home”',b:80,c:4,s:'Oh:4:1 ~:7:1 ~:9:1 ~:7:1 car:4:1 ry:2:.5 me:0:.5 home:2:1 ~:4:1 ~:2:1 ~:0:3'},
+{t:'Stay',h:'One note held for about five seconds, with gentle vibrato',b:60,c:4,v:1,s:'Stay:7:5'},
+{t:'Down in the valley, up to the sky',h:'A big jump up to “up”',b:100,c:3,s:'Down:4:1 in:2:1 the:0:1 val:2:2 ley:0:1 up:12:1 to:11:1 the:9:1 sky:7:3'},
+{t:'Тихо плывёт над рекою луна',r:'TEE-kha pli-VYOT nad rye-KO-yoo loo-NA',m:'The moon drifts quietly over the river',h:'Slow and connected',b:84,c:3,s:'Ти:9:1 хо:7:1 плы:5:1 вёт:4:1 над:5:1 ре:7:1 ко:9:1 ю:5:1 лу:4:1 на:2:3'},
+{t:'Кто-то быстро стучит в окно',r:'KTO-ta BIS-tra stoo-CHEET va-KNO',m:'Someone is knocking quickly at the window',h:'Fast, with crisp consonants',b:112,c:4,s:'Кто:4:.5 то:4:.5 быс:7:.5 тро:5:.25 сту:4:.25 чит:5:.5 в_ок:2:.5 но:0:1'},
+{t:'День за днём, день за днём',r:'DYEN za DNYOM, DYEN za DNYOM',m:'Day after day',h:'Every note is the same pitch',b:92,c:4,s:'День:4:1 за:4:1 днём:4:2 день:4:1 за:4:1 днём:4:2'},
+{t:'Ой, далеко мой дом',r:'OY, da-lye-KO moy DOM',m:'Oh, my home is far away',h:'Slide smoothly through several notes on “ой” and “дом”',b:80,c:4,s:'Ой:5:1 ~:7:1 ~:9:2 да:7:.5 ле:7:.5 ко:9:1.5 мой:7:1.5 дом:5:1 ~:4:1 ~:2:2'},
+{t:'Свет',r:'SVYET',m:'Light',h:'One note held for about five seconds, with gentle vibrato',b:60,c:4,v:1,s:'Свет:4:5'},
+{t:'Внизу река, а выше небо',r:'vnee-ZOO rye-KA, a VI-sheh NYEH-ba',m:'A river below, and the sky above',h:'A big jump up to “выше”',b:100,c:3,s:'Вни:0:1 зу:4:1 ре:2:1 ка:0:1 а:0:1 вы:9:1 ше:7:1 не:4:1 бо:0:3'}];
+const N=['C','C♯','D','E♭','E','F','F♯','G','A♭','A','B♭','B'],$=i=>document.getElementById(i),R=22050;
+let oct='low',sh=0;try{const s=JSON.parse(localStorage.tunesKey||'{}');if(s.oct==='high')oct='high';if(Number.isInteger(s.sh)&&Math.abs(s.sh)<7)sh=s.sh}catch{}
+for(const p of P){let a=0;p.n=p.s.split(' ').map(x=>{const[w,q,d]=x.split(':'),o={w:w.replace('_',' '),q:+q,a,d:+d};a+=o.d;return o});p.len=a}
+const base=()=>(oct==='low'?48:60)+sh,name=m=>N[m%12]+(Math.floor(m/12)-1);
+// one mono WAV per tune, so it plays through <audio> even with the iPhone mute switch on
+function samples(p,only){
+ const k=60/p.b,lead=only?0:p.c*k,total=only?2:lead+p.len*k+.4,f=new Float32Array(Math.ceil(total*R));
+ if(!only)for(let i=0;i<p.c;i++){const s=Math.round(i*k*R);for(let j=0;j<R*.05;j++)f[s+j]+=.25*Math.sin(2*Math.PI*1400*j/R)*Math.exp(-j/R*90)}
+ for(const o of only?[{q:p.n[0].q,a:0,d:1.6/k}]:p.n){
+  const s=Math.round((lead+o.a*k)*R),L=Math.round(o.d*k*R),hz=440*2**((base()+o.q-69)/12);let ph=0;
+  for(let j=0;j<L;j++){const t=j/R,left=(L-j)/R,vib=p.v&&!only&&t>.8?Math.min(1,(t-.8)/.6)*.3*Math.sin(2*Math.PI*5.3*t):0;
+   ph+=2*Math.PI*hz*2**(vib/12)/R;
+   const e=Math.min(1,t/.02,left/.05)*(.6+.4*Math.exp(-t*3));
+   f[s+j]+=.3*e*(Math.sin(ph)+.45*Math.sin(2*ph)+.25*Math.sin(3*ph)+.12*Math.sin(4*ph))}}
+ return f}
+const pcm16=f=>Int16Array.from(f,x=>Math.max(-1,Math.min(1,x))*32767);
+function wav(f,R){const v=new DataView(new ArrayBuffer(44+f.length*2)),w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+ w(0,'RIFF');v.setUint32(4,36+f.length*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,R,true);v.setUint32(28,R*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,f.length*2,true);
+ f.forEach((x,i)=>v.setInt16(44+i*2,x,true));return new Uint8Array(v.buffer)}
+const blob=(f,R)=>new Blob([wav(f,R)],{type:'audio/wav'}),render=(p,only)=>blob(pcm16(samples(p,only)),R);
+$('list').innerHTML=P.map((p,i)=>`<article id="p${i+1}"><h3${p.r?' lang="ru"':''}><b>${String(i+1).padStart(2,'0')}</b>${p.t} <span class="ok" lang="en"></span></h3>${p.r?`<p class="how">${p.r}<br>Meaning: ${p.m}</p>`:''}<p class="how">${p.h}</p><svg role="img"></svg><div class="acts"><button class="play" data-i="${i}">Play tune</button><button data-i="${i}" data-first="1">First note only</button><button class="rec" data-i="${i}" data-rec="1">Record</button><button data-i="${i}" data-mine="1" hidden>Listen back</button></div><p class="say" role="status"></p></article>`).join('');
+const svgs=[...document.querySelectorAll('#list svg')],au=new Audio();let cur=null,url,raf,live=null,opening=false,ac,takes={},dbase=null;
+function draw(){svgs.forEach((s,i)=>{const p=P[i],W=s.clientWidth,lo=Math.min(...p.n.map(o=>o.q)),hi=Math.max(...p.n.map(o=>o.q)),y=q=>hi===lo?66:112-(q-lo)/(hi-lo)*88;
+ s.setAttribute('aria-label','Notes: '+p.n.map(o=>name(base()+o.q)).join(', '));
+ // long phrases wrap onto a second row on narrow screens
+ const two=W<560&&p.n.length>7,cut=two?p.n.find(o=>o.a>=p.len*.45).a:p.len,row=Math.max(cut,p.len-cut);s.style.height=two?'290px':'150px';
+ p.at=b=>{const r=b>=cut;return[(b-(r?cut:0))/row*W,r?142:0]};p.y=q=>Math.max(4,Math.min(136,y(q)+6));
+ s.innerHTML=p.n.map(o=>{const r=o.a>=cut,x=(o.a-(r?cut:0))/row*W,w=o.d/row*W-3,t=y(o.q)+(r?142:0);return`<rect class="n" x="${x}" y="${t}" width="${w}" height="12" rx="6"/><text x="${x+1}" y="${t-6}"${w<20?' style="font-size:13px;letter-spacing:-.4px"':''}>${o.w==='~'?'':o.w}</text>${w<20?'':`<text class="p" x="${x+1}" y="${t+26}">${name(base()+o.q)}</text>`}`}).join('')})}
+const label=b=>b.dataset.first?'First note only':b.dataset.mine?'Listen back':'Play tune';
+function stop(){if(live)cancel('Stopped. Nothing was kept from that try.');au.pause();cancelAnimationFrame(raf);if(cur){cur.textContent=label(cur);svgs[cur.dataset.i].querySelectorAll('.on').forEach(r=>r.classList.remove('on'))}cur=null}
+function tick(){if(!cur)return;if(!cur.dataset.first&&!cur.dataset.mine){const p=P[cur.dataset.i],b=au.currentTime*p.b/60-p.c;svgs[cur.dataset.i].querySelectorAll('rect').forEach((r,j)=>r.classList.toggle('on',b>=p.n[j].a&&b<p.n[j].a+p.n[j].d))}raf=requestAnimationFrame(tick)}
+au.onended=stop;
+$('list').onclick=e=>{const b=e.target.closest('button');if(!b)return;const same=b===cur||(live&&live.b===b);stop();if(same)return;if(b.dataset.rec)return record(+b.dataset.i,b);
+ if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b.dataset.mine?blob(takes[b.dataset.i].pcm,takes[b.dataset.i].rate):render(P[b.dataset.i],b.dataset.first));au.src=url;cur=b;b.textContent='Stop';au.play().then(tick).catch(()=>{if(cur===b)stop()})};
+function key(){stop();$('low').setAttribute('aria-pressed',oct==='low');$('high').setAttribute('aria-pressed',oct==='high');$('shift').textContent=sh?`Key ${sh>0?'+':'−'}${Math.abs(sh)}`:'Key 0';$('down').disabled=sh<=-6;$('up').disabled=sh>=6;try{localStorage.tunesKey=JSON.stringify({oct,sh})}catch{}draw()}
+$('low').onclick=()=>{oct='low';key()};$('high').onclick=()=>{oct='high';key()};$('down').onclick=()=>{sh--;key()};$('up').onclick=()=>{sh++;key()};
+
+// ---- recording, adapted from the Karaoke Recorder ----
+const arts=[...document.querySelectorAll('article')],say=(i,t)=>arts[i].querySelector('.say').textContent=t,wait=ms=>new Promise(r=>setTimeout(r,ms));
+function pitch(x,rate){
+ const min=Math.floor(rate/1000),max=Math.floor(rate/70),win=x.length-max,d=new Float64Array(max+1).fill(1);if(win<=max/2)return null;let run=0;
+ for(let l=1;l<=max;l++){let s=0;for(let i=0;i<win;i++){const e=x[i]-x[i+l];s+=e*e}run+=s;d[l]=run>0?s*l/run:1}
+ for(let l=min;l<=max;l++){if(d[l]>=.15)continue;while(l<max&&d[l+1]<d[l])l++;let e=l;if(l<max){const a=d[l-1],b=d[l],c=d[l+1],v=a-2*b+c;if(v>0)e+=.5*(a-c)/v}return 69+12*Math.log2(rate/e/440)}
+ return null}
+const half=(x,r)=>{if(r<32000)return[x,r];const o=new Float32Array(x.length>>1);for(let i=0;i<o.length;i++)o[i]=(x[2*i]+x[2*i+1])/2;return[o,r/2]},power=x=>x.reduce((a,v)=>a+v*v,0)/x.length;
+const off=(m,t)=>{let d=(m-t)%12;if(d>=6)d-=12;if(d<-6)d+=12;return d}; // any octave counts
+const join=c=>{const o=new Float32Array(c.reduce((a,x)=>a+x.length,0));c.reduce((a,x)=>(o.set(x,a),a+x.length),0);return o};
+function tidy(l){l.node.onaudioprocess=null;l.node.disconnect();l.src.disconnect();l.out.disconnect();l.stream.getTracks().forEach(t=>t.stop());l.b.textContent='Record';l.b.classList.remove('live');l.g.remove();live=null}
+function cancel(msg){const l=live;tidy(l);say(l.i,msg)}
+async function record(i,b){
+ if(opening)return;opening=true;let stream;say(i,'Opening the microphone…');
+ try{ac=ac||new(self.AudioContext||self.webkitAudioContext)();await ac.resume();stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
+ catch(e){say(i,e&&e.name==='NotFoundError'?'No microphone was found.':'No microphone access. Open this page in Safari or Chrome, allow the microphone and tap Record again.');return}finally{opening=false}
+ const p=P[i],k=60/p.b,rate=ac.sampleRate,node=ac.createScriptProcessor(4096,1,1),src=ac.createMediaStreamSource(stream),mute=ac.createGain(),out=ac.createGain(),chunks=[];
+ const g=document.createElementNS('http://www.w3.org/2000/svg','g');
+ const l=live={i,b,node,src,out,stream,g,from:0};mute.gain.value=0;out.connect(ac.destination);
+ node.onaudioprocess=e=>{if(!chunks.length)l.from=ac.currentTime-4096/rate;chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))};
+ src.connect(node);node.connect(mute);mute.connect(ac.destination);
+ const sound=(f,at)=>{const u=ac.createBuffer(1,f.length,R),s=ac.createBufferSource();u.copyToChannel(f,0);s.buffer=u;s.connect(out);s.start(at)};
+ const t0=ac.currentTime+.15,start=t0+1.3,zero=start+p.c*k,end=zero+p.len*k+1.2;
+ sound(samples(p,1).subarray(0,Math.floor(R*.9)),t0);if($('wired').checked)sound(samples(p),start);
+ b.textContent='Stop';b.classList.add('live');svgs[i].append(g);svgs[i].scrollIntoView({block:'center'});say(i,'Listen to the first note…');let said='';
+ while(live===l&&ac.currentTime<end+.3){
+  await wait(50);if(live!==l)return;
+  const now=ac.currentTime,beat=(now-zero)/k,t=now<start?'Listen to the first note…':beat<0?'Get ready… '+Math.ceil(-beat):beat<p.len?'Sing!':'Stay quiet…';if(t!==said)say(i,said=t);
+  if(!g.isConnected)svgs[i].append(g);
+  if(beat<0||beat>=p.len){g.innerHTML=beat<0&&now>=start?'<line x1="2" x2="2" y1="0" y2="140"/>':'';continue}
+  const[x,y]=p.at(beat);let dot='';
+  if(chunks.length>1){const[a,r]=half(join(chunks.slice(-2)),rate),f=a.subarray(Math.max(0,a.length-Math.floor(r*.045))),m=power(f)>1e-4?pitch(f,r):null;
+   if(m!==null){const o=p.n.find(o=>beat>=o.a&&beat<o.a+o.d);dot=`<circle cx="${x}" cy="${y+p.y(o.q+off(m,base()+o.q))}" r="9"/>`}}
+  g.innerHTML=`<line x1="${x}" x2="${x}" y1="${y}" y2="${y+140}"/>${dot}`}
+ if(live!==l)return;
+ const at=s=>Math.max(0,Math.round((s-l.from)*rate)),f=join(chunks).slice(at(zero-1),at(end));tidy(l);
+ let peak=0,hit=0;for(const v of f)peak=Math.max(peak,Math.abs(v));
+ if(peak<.02)return say(i,"I couldn't hear you, so nothing was kept. Move closer and try again.");
+ const[h,r]=half(f,rate),size=Math.floor(r*.045);
+ for(const o of p.n){let n=0,good=0;for(let s=Math.round((1+o.a*k)*r);s+size<Math.min(h.length,(1+(o.a+o.d)*k)*r);s+=Math.floor(r*.03)){const w=h.subarray(s,s+size),m=power(w)>1e-4?pitch(w,r):null;n++;if(m!==null&&Math.abs(off(m,base()+o.q))<=1)good++}if(good>=n*.3&&good)hit++}
+ takes[i]={pcm:pcm16(f),rate};keep();kept();
+ say(i,(peak>=.99?'That was too loud and may be distorted. Move back a little and record again.':`Kept. About ${hit} of ${p.n.length} note${p.n.length>1?'s':''} matched the tune. Listen back, and record again if it sounds wrong.`)+(rate<44100?' The microphone quality is low. Turn off Bluetooth earphones and record again.':''))}
+function kept(){const n=Object.keys(takes).length;arts.forEach((a,i)=>{a.querySelector('.ok').textContent=takes[i]?'✓ Recorded':'';a.querySelector('[data-mine]').hidden=!takes[i]});
+ const left=P.map((p,i)=>i).filter(i=>!takes[i]).map(i=>String(i+1).padStart(2,'0'));$('sum').textContent=n===12?'All twelve phrases are recorded.':`${n} of 12 recorded.`+(n?` Still to do: ${left.join(', ')}.`:'');$('save').disabled=$('share').disabled=$('clear').disabled=!n}
+// takes survive a reload, because allowing the microphone can reload the page
+function keep(){try{dbase&&dbase.transaction('s','readwrite').objectStore('s').put(takes,'takes')}catch{}}
+try{const q=indexedDB.open('twelve-phrases',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>{dbase=q.result;const g=dbase.transaction('s').objectStore('s').get('takes');g.onsuccess=()=>{takes={...g.result,...takes};kept()}}}catch{}
+function zip(files){
+ const T=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0}),parts=[],dir=[];let at=0,size=0;
+ for(const[name,d]of files){let c=0xffffffff;for(const b of d)c=T[(c^b)&255]^(c>>>8);c=(c^0xffffffff)>>>0;
+  const nm=new TextEncoder().encode(name),head=(sig,len,o)=>{const v=new DataView(new ArrayBuffer(len));v.setUint32(0,sig,true);v.setUint16(o,20,true);v.setUint16(o+8,33,true);v.setUint32(o+10,c,true);v.setUint32(o+14,d.length,true);v.setUint32(o+18,d.length,true);v.setUint16(o+22,nm.length,true);return v};
+  parts.push(head(0x04034b50,30,4),nm,d);const v=head(0x02014b50,46,6);v.setUint16(4,20,true);v.setUint32(42,at,true);dir.push(v,nm);at+=30+nm.length+d.length;size+=46+nm.length}
+ const e=new DataView(new ArrayBuffer(22));e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,size,true);e.setUint32(16,at,true);
+ return new Blob([...parts,...dir,e],{type:'application/zip'})}
+const pack=()=>zip(Object.keys(takes).map(i=>[String(+i+1).padStart(2,'0')+'.wav',wav(takes[i].pcm,takes[i].rate)])),FN='twelve-phrases.zip';
+const tell=t=>$('saved').textContent=t,inClaude=!!self.claude;let dl=null;
+if(inClaude)self.claude.use('downloads').then(d=>{dl=d;$('nosave').hidden=!!d},()=>{$('nosave').hidden=false});
+else try{$('share').hidden=!navigator.canShare({files:[new File(['x'],FN,{type:'application/zip'})]})}catch{}
+$('save').onclick=async()=>{stop();const data=pack();
+ if(!inClaude){const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=FN;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4);return tell('Saved to your downloads. Now send the file to Edward.')}
+ if(!dl)return tell("This view can't save files. Your takes are still here. Ask Edward for a link that can.");
+ try{await dl.save({filename:FN,data});tell('Saved. Now send the file to Edward.')}catch(e){tell(e&&e.code==='declined'?'Not saved. Your takes are still here.':"Couldn't save here. Your takes are still here. Try this page in Safari or Chrome.")}};
+$('share').onclick=()=>{stop();navigator.share({files:[new File([pack()],FN,{type:'application/zip'})]}).then(()=>tell('Shared.'),()=>tell('Not sent. You can also save the file and attach it yourself.'))};
+let armed;$('clear').onclick=()=>{if(!armed){$('clear').textContent='Tap again to delete';armed=setTimeout(()=>{armed=0;$('clear').textContent='Delete all takes'},3000);return}clearTimeout(armed);armed=0;$('clear').textContent='Delete all takes';stop();takes={};keep();kept();tell('')};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&live)cancel('Stopped because the page was hidden. Record it again.')});
+kept();key();const ro=new ResizeObserver(draw);ro.observe($('list'));
+}</script></body></html>
