@@ -1,6 +1,10 @@
 # EdKest Narrator | Codex lead
 
-Work locally in the repository opened in VS Code. Start with TASKS.md, DECISIONS.md and docs/engine.md. The project owner sets product direction. Codex owns integration, the shared Python engine, CLI, Electron, packaging and final verification. Prioritize SwiftUI Narrator for new work. Studio feature work and hands-on testing are on hold until Eddie resumes them. Keep both clients usable.
+Work locally in the repository opened in the owner's editor (for example, Zed or VS Code). Start with TASKS.md, DECISIONS.md and docs/engine.md. The project owner sets product direction. Codex owns integration, the shared Python engine, CLI, Electron, packaging and final verification. Prioritize SwiftUI Narrator for new work. Studio feature work and hands-on testing are on hold until Eddie resumes them. Keep both clients usable.
+
+## Product context and handoff
+
+For substantial sessions, follow [PROJECT-HANDOFF.md](docs/team/PROJECT-HANDOFF.md). Start with an authenticated read of the owner's ChatGPT Space and maintain dated, Git-ignored snapshots for fallback. Reconcile product context with GitHub and prepare a sanitized engineering handoff. Existing team permissions, issue claims, reserved builds and merge approvals remain unchanged.
 
 ## Team mode
 
