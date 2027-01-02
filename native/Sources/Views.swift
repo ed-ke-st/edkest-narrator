@@ -138,7 +138,7 @@ struct RootView: View {
             let mods = event.modifierFlags.intersection([.command, .control, .option])
             guard mods.isEmpty else { return event }
             guard store.ready, store.sheet == nil, store.singingSheet == nil else { return event }
-            guard let win = NSApp.keyWindow, win.attachedSheet == nil else { return event }
+            guard let win = NSApp.keyWindow, win.attachedSheet == nil, win.sheetParent == nil else { return event }
             if win.firstResponder is NSTextView || win.firstResponder is NSText { return event }
             if mode == .singing {
                 if store.clipSelectionFocused { return event }

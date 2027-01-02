@@ -4,6 +4,8 @@
 
 ### Narrator
 
+- Follow a countdown and live syllable cues when humming. Preview a take, remove extra notes, split long notes or restore missing cues before accepting. Replace one phrase or a whole melody, fit lyrics by line, adjust octave, key and timing, and undo the last accepted take before further edits.
+- Keep held final hummed notes within the backing, validate whole-song and phrase guide imports, and exclude cues that cannot render.
 - Keep repeated short paragraphs separate and follow the original voice and reading when a duplicate is pasted. Stopping a new take restores the previous choice even if the original moved.
 
 - Choose the current chapter or entire project in either inspector layout. Preview a selection or the first passage, and use ⌘Return for the main action.

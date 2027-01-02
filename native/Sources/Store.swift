@@ -505,6 +505,20 @@ func midiName(_ midi: Int) -> String {
     return "\(noteNames[clamped % 12])\(octave)"
 }
 
+// Keys are exactly "<sharp note name> major" or "<sharp note name> minor". Minor accepts both sevenths as in engine/melody.py.
+func snappedPitch(_ midi: Int, key: String) -> Int? {
+    let range = 40...81
+    let parts = key.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+    guard range.contains(midi), parts.count == 2,
+          let root = noteNames.firstIndex(of: parts[0]),
+          parts[1] == "major" || parts[1] == "minor" else { return nil }
+    let scale: Set<Int> = parts[1] == "major" ? [0, 2, 4, 5, 7, 9, 11] : [0, 2, 3, 5, 7, 8, 10, 11]
+    func inScale(_ pitch: Int) -> Bool { scale.contains((pitch - root + 12) % 12) }
+    if inScale(midi) { return midi }
+    // Neither scale has two adjacent gaps, so both neighbors of an outside note are in it.
+    return range.contains(midi - 1) ? midi - 1 : midi + 1
+}
+
 struct ClipRegion: Identifiable {
     let id = UUID()
     var start: Double
@@ -893,6 +907,17 @@ func loadJSONWithRecovery<T: Decodable>(_ type: T.Type, from url: URL, quarantin
     return (nil, "Couldn't read \(url.lastPathComponent). The unreadable copy was saved in Corrupt/.")
 }
 
+/// Octave shifts that keep every note within MIDI 40...81. Returns [] if there
+/// are no notes or any original pitch is already outside that range.
+func safeOctaves(_ notes: [SongNote]) -> [Int] {
+    let range = 40...81
+    // Checking the originals first also keeps the addition below from overflowing.
+    guard !notes.isEmpty, notes.allSatisfy({ range.contains($0.midi) }) else { return [] }
+    return [0, -1, 1, -2, 2, -3, 3].filter { octave in
+        notes.allSatisfy { range.contains($0.midi + octave * 12) }
+    }
+}
+
 struct SongNote: Codable, Identifiable, Hashable {
     var id = UUID()
     var beat: Double = 0
@@ -907,6 +932,319 @@ struct SongPhrase: Codable, Identifiable, Hashable {
     var voiceClipID: UUID?
     var lyrics: String? = nil
     var notes: [SongNote] = [SongNote()]
+}
+
+/// Shift only the proposed replacement. Reject the entire edit if any note falls outside the renderer.
+func shiftedMelody(_ phrases: [SongPhrase], target: UUID?, octaves: Int) -> [SongPhrase]? {
+    let indices = phrases.indices.filter { target == nil || phrases[$0].id == target }
+    guard target == nil || indices.count == 1,
+          safeOctaves(indices.flatMap { phrases[$0].notes }).contains(octaves) else { return nil }
+    var result = phrases
+    for i in indices {
+        for j in result[i].notes.indices {
+            result[i].notes[j].midi += 12 * octaves
+        }
+    }
+    return result
+}
+
+/// Move only onsets near a half beat. Fixed ends protect the next phrase and the backing trim.
+func adjustedTake(_ phrases: [SongPhrase], song: SongProject, target: UUID?,
+                  key: String?, snapBeats: Bool) -> [SongPhrase]? {
+    guard key != nil || snapBeats else { return phrases }
+    var result = phrases
+    var previousEnd = 0.0
+    for (i, phrase) in phrases.enumerated() {
+        for (j, note) in phrase.notes.enumerated() {
+            let end = note.beat + note.beats
+            guard note.beat.isFinite, note.beat >= 0, end.isFinite, end > note.beat else { return nil }
+            let earliest = previousEnd
+            previousEnd = max(previousEnd, end)
+            guard target == nil || phrase.id == target else { continue }
+            if let key {
+                guard let pitch = snappedPitch(note.midi, key: key) else { return nil }
+                result[i].notes[j].midi = pitch
+            }
+            guard snapBeats else { continue }
+            let candidate = (note.beat * 2).rounded() / 2
+            guard candidate.isFinite, candidate >= earliest, candidate != note.beat else { continue }
+            let start = song.seconds(at: candidate)
+            let duration = song.seconds(at: end) - start
+            guard abs(start - song.seconds(at: note.beat)) <= 0.060000001,
+                  (0.1...12.0).contains(duration), song.offset + start >= 0 else { continue }
+            result[i].notes[j].beat = candidate
+            result[i].notes[j].beats = end - candidate
+        }
+    }
+    return result
+}
+
+/// Session-only. Never restore a snapshot over a subsequent edit or another song.
+struct MelodyUndo {
+    let before: SongProject
+    let accepted: SongProject
+
+    func restoration(for current: SongProject) -> SongProject? {
+        guard current.id == before.id, current == accepted, before != accepted else { return nil }
+        return before
+    }
+}
+
+/// Cue times are seconds from the first audible frame of the trimmed backing.
+struct HumGuide {
+    struct Cue {
+        let start, end: Double
+        let phrase, number, count: Int
+        let syllable: String
+    }
+    enum Step: Equatable {
+        case wait(Int), hum(Int), finished, free
+    }
+    let cues: [Cue]
+    let targeted: Bool
+
+    init(song: SongProject, target: UUID?) {
+        targeted = target != nil
+        // New songs contain one empty editor note, not a guide melody.
+        if target == nil, song.phrases.count == 1, song.phrases[0].notes.count == 1,
+           let note = song.phrases[0].notes.first, note.lyric.isEmpty,
+           note.userEdited != true, note.beat == 0, note.beats == 1, song.hummedLines != true {
+            cues = []
+            return
+        }
+        var result: [Cue] = []
+        for (i, phrase) in song.phrases.enumerated() where target == nil || phrase.id == target {
+            for (j, note) in phrase.notes.enumerated() {
+                let start = song.offset + song.seconds(at: note.beat)
+                let end = song.offset + song.seconds(at: note.beat + note.beats)
+                guard start.isFinite, end.isFinite, end > start else { continue }
+                let lyric = note.lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+                result.append(Cue(start: start, end: end, phrase: i+1, number: j+1,
+                                  count: phrase.notes.count, syllable: lyric.isEmpty ? "Hum" : lyric))
+            }
+        }
+        cues = result.sorted { $0.start < $1.start }
+    }
+
+    // Continue the opening beat interval backwards through the four clicks.
+    static func countInBPM(_ song: SongProject) -> Double {
+        let interval = song.seconds(at: 1) - song.seconds(at: 0)
+        return (0.2...2.0).contains(interval) ? 60 / interval : song.bpm
+    }
+
+    func step(at seconds: Double) -> Step {
+        guard !cues.isEmpty else { return .free }
+        guard let i = cues.firstIndex(where: { seconds < $0.end }) else { return .finished }
+        return seconds < cues[i].start ? .wait(i) : .hum(i)
+    }
+
+    func retry(notes: [SongNote], song: SongProject) -> String {
+        guard let first = cues.first, let last = cues.last,
+              let a = notes.first, let b = notes.last else {
+            return "No usable line detected. Hum a clear note on each cue."
+        }
+        let start = song.offset + song.seconds(at: a.beat)
+        let end = song.offset + song.seconds(at: b.beat + b.beats)
+        let early = start < first.start
+        let late = end > last.end
+        let advice = early && late ? "Start later and finish earlier." :
+            early ? "Wait for Hum now before starting." :
+            late ? "Finish earlier, before the next phrase." : "Check the neighboring notes for overlap."
+        return String(format: "Detected %.2f–%.2f s. Aim for %.2f–%.2f s. ", start, end, first.start, last.end) + advice
+    }
+}
+
+/// Temporary edit buffer. The song is unchanged until the final confirmation.
+struct HumDraft {
+    let song: SongProject
+    let target: UUID?
+    let request: UUID
+    let tuning: Int?
+    var notes: [SongNote]
+
+    var required: Int? {
+        guard let phrase = song.phrases.first(where: { $0.id == target }),
+              phrase.notes.contains(where: { !$0.lyric.isEmpty }) else { return nil }
+        return phrase.notes.count
+    }
+
+    var issue: String? {
+        guard !notes.isEmpty else { return "No notes yet. Try another take." }
+        if let n = required, n != notes.count {
+            let count = abs(notes.count - n)
+            let action = notes.count > n ? "Remove" : "Add"
+            return "\(action) \(count) more \(count == 1 ? "note" : "notes") to keep all \(n) syllables."
+        }
+        if let problem = hummedNotesProblem(notes, song: song) { return problem }
+        if let target {
+            do {
+                _ = try replacingHummedLine(in: song.phrases, snapshot: song.phrases, target: target, with: notes)
+            } catch HumLineError.crossesNeighbor {
+                return HumGuide(song: song, target: target).retry(notes: notes, song: song)
+            } catch { return "Check for overlapping notes or try another take." }
+        } else if breathGroups(notes, song: song).isEmpty {
+            return "Check for overlapping notes or try another take."
+        }
+        return nil
+    }
+
+    /// A quiet pitch preview, preserving rests without the initial backing lead-in.
+    func previewSamples() -> [Float] {
+        guard let first = notes.first, let last = notes.last else { return [] }
+        let origin = song.seconds(at: first.beat)
+        let duration = song.seconds(at: last.beat + last.beats) - origin
+        guard duration > 0, duration <= 181 else { return [] }
+        var pcm = [Float](repeating: 0, count: Int(ceil(duration * 16000)))
+        for note in notes {
+            let a = song.seconds(at: note.beat) - origin
+            let b = song.seconds(at: note.beat + note.beats) - origin
+            guard a >= 0, b <= duration, b > a, (40...81).contains(note.midi) else { return [] }
+            let start = Int(a * 16000), end = Int(b * 16000)
+            let step = 2 * Double.pi * 440 * pow(2, Double(note.midi - 69) / 12) / 16000
+            for i in start..<end {
+                let envelope = min(1.0, Double(min(i - start, end - i)) / 80)
+                pcm[i] = Float(0.15 * envelope * sin(Double(i - start) * step))
+            }
+        }
+        return pcm
+    }
+
+    /// Divide a sustained detection in elapsed time, preserving its endpoints.
+    func splitBeat(_ i: Int) -> Double? {
+        guard notes.indices.contains(i) else { return nil }
+        let note = notes[i]
+        let start = song.seconds(at: note.beat)
+        let end = song.seconds(at: note.beat + note.beats)
+        guard end - start >= 0.19999 else { return nil }
+        let beat = song.beat(at: (start + end) / 2)
+        return beat > note.beat && beat < note.beat + note.beats ? beat : nil
+    }
+
+    mutating func split(_ i: Int) {
+        guard let beat = splitBeat(i) else { return }
+        let note = notes[i]
+        notes[i].beats = beat - note.beat
+        notes.insert(SongNote(beat: beat, beats: note.beat + note.beats - beat, midi: note.midi), at: i+1)
+    }
+
+    /// Restore a missing cue at its original time only if its slot is clear.
+    var availableCues: [SongNote] {
+        guard let target, let phrase = song.phrases.first(where: { $0.id == target }) else { return [] }
+        return phrase.notes.filter { cue in
+            guard hummedNoteProblem(cue, number: 1, song: song) == nil else { return false }
+            return !notes.contains { $0.beat < cue.beat + cue.beats - 1e-9 && cue.beat < $0.beat + $0.beats - 1e-9 }
+        }
+    }
+
+    mutating func insertCue(_ id: UUID) {
+        guard let cue = availableCues.first(where: { $0.id == id }) else { return }
+        let note = SongNote(beat: cue.beat, beats: cue.beats, midi: cue.midi)
+        notes.insert(note, at: notes.firstIndex { $0.beat > cue.beat } ?? notes.endIndex)
+    }
+}
+
+/// Keeps a held final detection inside the trimmed backing while preserving its onset.
+func clampHummedNotesToBacking(_ notes: [SongNote], song: SongProject) -> [SongNote] {
+    let limit = (song.backingEnd ?? song.backingDuration) - song.backingStart
+    let playableEnd = limit - song.offset
+    guard limit.isFinite, limit > 0, playableEnd.isFinite else { return notes }
+    let endBeat = song.beat(at: playableEnd)
+    guard endBeat.isFinite else { return notes }
+    return notes.map { note in
+        guard note.beat.isFinite, note.beats.isFinite, note.beats > 0,
+              song.seconds(at: note.beat) < playableEnd,
+              song.seconds(at: note.beat + note.beats) > playableEnd,
+              endBeat > note.beat else { return note }
+        var clipped = note
+        clipped.beats = endBeat - note.beat
+        return clipped
+    }
+}
+
+func noteStartsAtOrAfterBacking(_ note: SongNote, song: SongProject) -> Bool {
+    let start = song.seconds(at: note.beat)
+    return start.isFinite && (song.offset + start).isFinite && song.offset + start >= -0.00001
+}
+
+func hummedNoteProblem(_ note: SongNote, number: Int, song: SongProject) -> String? {
+    guard note.beat.isFinite, note.beats.isFinite, note.beats > 0,
+          (note.beat + note.beats).isFinite else {
+        return "Note \(number) has invalid timing. Remove it or try another take."
+    }
+    guard note.beat >= 0 else {
+        return "Note \(number) starts before beat zero. Remove it or try another take."
+    }
+    let start = song.seconds(at: note.beat)
+    let end = song.seconds(at: note.beat + note.beats)
+    let duration = end - start
+    guard start.isFinite, end.isFinite, duration.isFinite, duration > 0 else {
+        return "Note \(number) has invalid timing. Remove it or try another take."
+    }
+    guard noteStartsAtOrAfterBacking(note, song: song) else {
+        return "Note \(number) starts before the backing. Cancel and adjust beat zero, or try another take."
+    }
+    guard (40...81).contains(note.midi) else {
+        return "Note \(number) is outside E2–A5. Adjust its pitch or remove it."
+    }
+    guard duration >= 0.09999 else {
+        return "Note \(number) is shorter than 0.1 seconds. Try another take with an earlier final note."
+    }
+    guard duration <= 12.00001 else {
+        return "Note \(number) is longer than 12 seconds. Split it or try another take."
+    }
+    let limit = (song.backingEnd ?? song.backingDuration) - song.backingStart
+    if limit.isFinite, limit > 0, song.offset + end > limit + 0.00001 {
+        return "Note \(number) ends past the backing trim. Try another take ending sooner."
+    }
+    return nil
+}
+
+func hummedNotesProblem(_ notes: [SongNote], song: SongProject) -> String? {
+    guard !notes.isEmpty else { return "No notes yet. Try another take." }
+    for (index, note) in notes.enumerated() {
+        if let problem = hummedNoteProblem(note, number: index + 1, song: song) { return problem }
+    }
+    return nil
+}
+
+enum HumLineError: Error, Equatable {
+    case staleSnapshot, missingTarget, ambiguousTarget, emptyNotes, invalidNotes, overlappingNotes, crossesNeighbor, lyricCount
+}
+
+/// Replaces the notes of one hummed line. `notes` are in absolute song beats and in singing order.
+/// `snapshot` is the phrases as they were when the redo began; any change since then rejects the take.
+/// Phrase order is timeline order, so the line must fit between the phrases before it and those after it.
+func replacingHummedLine(in current: [SongPhrase], snapshot: [SongPhrase], target: UUID, with notes: [SongNote]) throws -> [SongPhrase] {
+    guard current == snapshot else { throw HumLineError.staleSnapshot }
+    let matches = current.indices.filter { current[$0].id == target }
+    guard let index = matches.first else { throw HumLineError.missingTarget }
+    guard matches.count == 1 else { throw HumLineError.ambiguousTarget }
+    guard !notes.isEmpty else { throw HumLineError.emptyNotes }
+
+    var ids = Set(current.indices.filter { $0 != index }.flatMap { current[$0].notes.map(\.id) })
+    guard notes.allSatisfy({ note in
+        note.beat >= 0 && note.beats > 0 && (note.beat + note.beats).isFinite
+            && (40...81).contains(note.midi) && ids.insert(note.id).inserted
+    }) else { throw HumLineError.invalidNotes }
+
+    let slack = 1e-9 // rounding in summed beat positions
+    guard zip(notes, notes.dropFirst()).allSatisfy({ $1.beat >= $0.beat + $0.beats - slack }) else {
+        throw HumLineError.overlappingNotes
+    }
+    let earliest = current[..<index].flatMap(\.notes).map { $0.beat + $0.beats }.max() ?? 0
+    let latest = current[(index + 1)...].flatMap(\.notes).map(\.beat).min() ?? .infinity
+    guard notes[0].beat >= earliest - slack, notes[notes.count - 1].beat + notes[notes.count - 1].beats <= latest + slack else {
+        throw HumLineError.crossesNeighbor
+    }
+
+    var result = current
+    result[index].notes = notes
+    let previous = current[index].notes
+    if previous.contains(where: { !$0.lyric.isEmpty }) {
+        guard previous.count == notes.count else { throw HumLineError.lyricCount }
+        for i in notes.indices { result[index].notes[i].lyric = previous[i].lyric }
+    }
+    return result
 }
 
 struct SeedVCConfig: Codable, Hashable {
@@ -945,6 +1283,83 @@ struct NeededClip: Identifiable {
     let midi: Int
     let number: Int
     let total: Int
+}
+
+/// Splits ordered notes where the silence between them lasts at least 0.35 seconds.
+/// Returns an empty result if any note is malformed, out of order or overlapping.
+func breathGroups(_ notes: [SongNote], song: SongProject) -> [[SongNote]] {
+    var groups: [[SongNote]] = []
+    var previousEnd: Double?
+    for note in notes {
+        let endBeat = note.beat + note.beats
+        guard note.beat.isFinite, note.beats.isFinite, endBeat.isFinite,
+              note.beat >= 0, note.beats > 0 else { return [] }
+        let start = song.seconds(at: note.beat)
+        let end = song.seconds(at: endBeat)
+        guard start.isFinite, end.isFinite, end > start else { return [] }
+        if let previousEnd {
+            let gap = start - previousEnd
+            // Allow for rounding error in touching notes and exact 0.35 s gaps.
+            guard gap >= -0.00001 else { return [] }
+            if gap >= 0.35 - 0.00001 {
+                groups.append([note])
+            } else {
+                groups[groups.count - 1].append(note)
+            }
+        } else {
+            groups.append([note])
+        }
+        previousEnd = end
+    }
+    return groups
+}
+
+/// Keep the worker's syllable labels, but never borrow timing from another line.
+func fittedHum(_ song: SongProject, lines: [String], syllables: [[String]], target: Int?) -> [SongPhrase]? {
+    let indices = target.map { [$0] } ?? Array(song.phrases.indices)
+    guard !indices.isEmpty, indices.count == lines.count, lines.count == syllables.count else { return nil }
+    var phrases = song.phrases
+    for (row, index) in indices.enumerated() {
+        guard phrases.indices.contains(index) else { return nil }
+        var notes = phrases[index].notes
+        let labels = syllables[row]
+        guard !notes.isEmpty, !labels.isEmpty, labels.allSatisfy({ !$0.isEmpty }),
+              !breathGroups(notes, song: song).isEmpty else { return nil }
+        // Allocate first so three syllables can share a 0.3 s note equally.
+        if notes.count < labels.count {
+            let durations = notes.map { song.seconds(at: $0.beat + $0.beats) - song.seconds(at: $0.beat) }
+            var parts = Array(repeating: 1, count: notes.count)
+            func nextDuration(_ i: Int) -> Double { durations[i] / Double(parts[i] + 1) }
+            for _ in notes.count..<labels.count {
+                guard let i = notes.indices.max(by: { nextDuration($0) < nextDuration($1) }),
+                      nextDuration(i) >= 0.09999 else { return nil }
+                parts[i] += 1
+            }
+            var divided: [SongNote] = []
+            for (i, note) in notes.enumerated() {
+                if parts[i] == 1 { divided.append(note); continue }
+                let start = song.seconds(at: note.beat)
+                var beat = note.beat
+                for part in 1...parts[i] {
+                    let end = part == parts[i] ? note.beat + note.beats
+                        : song.beat(at: start + durations[i] * Double(part) / Double(parts[i]))
+                    var segment = note
+                    if part > 1 { segment.id = UUID() }
+                    segment.beat = beat
+                    segment.beats = end - beat
+                    divided.append(segment)
+                    beat = end
+                }
+            }
+            notes = divided
+        }
+        for i in notes.indices {
+            notes[i].lyric = labels[min(i, labels.count - 1)]
+        }
+        phrases[index].notes = notes
+        phrases[index].lyrics = lines[row]
+    }
+    return phrases
 }
 
 struct SongProject: Codable, Identifiable, Hashable {
@@ -1017,6 +1432,7 @@ struct SongProject: Codable, Identifiable, Hashable {
     var chordsText: String? = nil
     var melodyVariation: Int? = nil
     var fittedLyrics: String?
+    var hummedLines: Bool?
     var suggestedPitch: Int?
     var phrases: [SongPhrase] = [SongPhrase()]
     var lastVocalPath: String?
@@ -1749,8 +2165,25 @@ final class Store: ObservableObject {
         return voice
     }
 
+    @Published private var melodyUndo: MelodyUndo?
+    private var melodyRequest: UUID?
+
+    var canUndoMelody: Bool {
+        melodyUndo?.restoration(for: currentSong) != nil
+    }
+
+    func undoMelody() {
+        guard !singingBusy, !exporting,
+              let original = melodyUndo?.restoration(for: currentSong) else { return }
+        melodyRequest = nil
+        melodyUndo = nil
+        if let key = player.key, songPlaybackUses(key, songID: original.id) { player.stop() }
+        currentSong = original
+    }
+
     /// Reads a guide from `recorded` (a temporary take, removed afterwards), or asks for a file.
-    func detectMelody(from recorded: URL? = nil) {
+    func detectMelody(from recorded: URL? = nil, targetPhraseID: UUID? = nil,
+                      review: ((HumDraft?, String?) -> Void)? = nil) {
         let url: URL
         if let recorded {
             url = recorded
@@ -1762,43 +2195,168 @@ final class Store: ObservableObject {
             url = chosen
         }
         let song = currentSong
+        let request = UUID()
+        melodyRequest = request
         engine.send("melody", ["source": url.path, "bpm": song.bpm, "offset": song.offset, "beatGrid": song.beatGrid ?? []]) { [weak self] event in
+            guard ["done", "cancelled", "error"].contains(event.name) else { return }
             defer { if let recorded { try? FileManager.default.removeItem(at: recorded) } }
             guard let self else { return }
+            @MainActor func fail(_ message: String) {
+                if let review { review(nil, message) } else { self.problem = message }
+            }
+            guard self.melodyRequest == request, event.name != "cancelled" else {
+                review?(nil, "Analysis cancelled. Try another take.")
+                return
+            }
             let current = self.currentSong
-            guard current.id == song.id, current.backingFile == song.backingFile,
-                  current.backingStart == song.backingStart, current.bpm == song.bpm,
-                  current.offset == song.offset, current.beatGrid == song.beatGrid else {
-                self.problem = "The song or its timing changed during analysis. Import the guide again."
+            guard current == song else {
+                fail("The song changed during analysis. Try again.")
                 return
             }
-            guard let phrases = event.data["phrases"] as? [[String: Any]],
+            guard let phrases = event.data["phrases"] as? [[String: Any]], phrases.count == 1,
                   let items = phrases.first?["notes"] as? [[String: Any]], !items.isEmpty else {
-                self.problem = event.message; return
+                fail(event.message); return
             }
-            let alert = NSAlert()
-            alert.messageText = "Replace the current melody?"
-            alert.informativeText = "Detected \(items.count) notes. You can edit their pitches and timing after importing."
-            if let cents = (event.data["tuningCents"] as? NSNumber)?.intValue, abs(cents) > 30 {
-                alert.informativeText += " Guide tuning is about \(abs(cents)) cents \(cents > 0 ? "sharp" : "flat")."
+            let notes = items.compactMap { item -> SongNote? in
+                guard let beat = item["beat"] as? Double, let beats = item["beats"] as? Double,
+                      let midi = item["midi"] as? Int else { return nil }
+                return SongNote(beat: beat, beats: beats, midi: midi)
             }
-            alert.addButton(withTitle: "Replace melody")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            guard self.currentSong == current else {
-                self.problem = "The song changed during confirmation. Import the guide again."
+            guard notes.count == items.count else {
+                fail("Some detected notes were incomplete. Try again.")
                 return
             }
-            var updated = current
-            updated.phrases = [SongPhrase(notes: items.map { item in
-                SongNote(beat: (item["beat"] as? NSNumber)?.doubleValue ?? 0,
-                         beats: (item["beats"] as? NSNumber)?.doubleValue ?? 1,
-                         midi: (item["midi"] as? NSNumber)?.intValue ?? 60, lyric: "")
-            })]
-            updated.fittedLyrics = nil
-            updated.lastNoteSources = nil
-            self.currentSong = updated
+            let draft = HumDraft(song: song, target: targetPhraseID, request: request,
+                                 tuning: (event.data["tuningCents"] as? NSNumber)?.intValue,
+                                 notes: clampHummedNotesToBacking(notes, song: song))
+            if let review { review(draft, nil) }
+            else { _ = self.confirmMelody(draft, hummed: recorded != nil) }
         }
+    }
+
+    func confirmMelody(_ draft: HumDraft, hummed: Bool) -> Bool {
+        let current = draft.song, targetPhraseID = draft.target, notes = draft.notes, request = draft.request
+        guard melodyRequest == request, currentSong == current else {
+            problem = "The song or take changed. Record again."
+            return false
+        }
+        if let noteProblem = hummedNotesProblem(notes, song: current) {
+            problem = noteProblem
+            return false
+        }
+        var updated = current
+        let alert = NSAlert()
+        if let target = targetPhraseID {
+            do {
+                updated.phrases = try replacingHummedLine(in: current.phrases, snapshot: draft.song.phrases,
+                                                         target: target, with: notes)
+            } catch HumLineError.lyricCount {
+                let expected = current.phrases.first { $0.id == target }?.notes.count ?? 0
+                self.problem = "Detected \(notes.count) notes. This line needs \(expected) to keep its lyrics. Hum one distinct note per cue."
+                return false
+            } catch HumLineError.crossesNeighbor {
+                self.problem = HumGuide(song: current, target: target).retry(notes: notes, song: current)
+                return false
+            } catch HumLineError.overlappingNotes {
+                self.problem = "Detected overlapping notes. Separate the notes slightly and try again."
+                return false
+            } catch HumLineError.invalidNotes {
+                self.problem = "Check that the notes start after beat zero and stay within E2–A5."
+                return false
+            } catch {
+                self.problem = "Couldn’t match this take to the selected line. Select the phrase again and retry."
+                return false
+            }
+            guard let index = current.phrases.firstIndex(where: { $0.id == target }) else { return false }
+            alert.messageText = "Replace phrase \(index + 1)?"
+            alert.informativeText = "Replace pitch and timing with \(notes.count) detected notes. Other phrases stay unchanged."
+        } else {
+            let groups = !hummed ? [notes] : breathGroups(notes, song: current)
+            guard !groups.isEmpty else {
+                self.problem = "The detected notes overlap or have invalid timing. Try another take."
+                return false
+            }
+            updated.hummedLines = !hummed ? nil : true
+            updated.phrases = groups.map { SongPhrase(notes: $0) }
+            updated.fittedLyrics = nil
+            alert.messageText = "Replace the current melody?"
+            let summary = groups.count == 1 ? "one phrase" : "\(groups.count) phrases"
+            alert.informativeText = "Detected \(notes.count) notes in \(summary). You can edit their pitches and timing after importing."
+        }
+        if let cents = draft.tuning, abs(cents) > 30 {
+            alert.informativeText += " Guide tuning is about \(abs(cents)) cents \(cents > 0 ? "sharp" : "flat")."
+        }
+        let shifts = safeOctaves(notes)
+        guard let low = notes.map(\.midi).min(), let high = notes.map(\.midi).max(), !shifts.isEmpty else {
+            self.problem = "The detected pitch is outside the supported range (E2–A5)."
+            return false
+        }
+        let pitchMenu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 280, height: 28), pullsDown: false)
+        for shift in shifts {
+            let bottom = midiName(low + 12 * shift)
+            let top = midiName(high + 12 * shift)
+            let range = bottom == top ? bottom : "\(bottom)–\(top)"
+            let step = abs(shift) == 1 ? "octave" : "octaves"
+            let direction = shift < 0 ? "Down" : "Up"
+            let label = shift == 0 ? "Original pitch" : "\(direction) \(abs(shift)) \(step)"
+            pitchMenu.addItem(withTitle: "\(label)  ·  \(range)")
+        }
+        pitchMenu.selectItem(at: 0)
+        pitchMenu.isEnabled = shifts.count > 1
+        let controls = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 118))
+        pitchMenu.frame = NSRect(x: 0, y: 88, width: 300, height: 28)
+        pitchMenu.setAccessibilityLabel("Octave and range before key correction")
+        let keyMenu = NSPopUpButton(frame: NSRect(x: 0, y: 56, width: 300, height: 28), pullsDown: false)
+        keyMenu.setAccessibilityLabel("Snap pitch to key")
+        keyMenu.addItem(withTitle: "Key correction off")
+        let keys = noteNames.flatMap { ["\($0) major", "\($0) minor"] }
+        for key in keys {
+            let suffix = key == current.keyName ? " (song key)" : ""
+            keyMenu.addItem(withTitle: "Snap to \(key)\(suffix)")
+        }
+        keyMenu.selectItem(at: 0)
+        let snap = NSButton(checkboxWithTitle: "Snap starts within 60 ms of a half beat", target: nil, action: nil)
+        snap.frame = NSRect(x: 0, y: 30, width: 300, height: 22)
+        snap.state = .off
+        let hint = NSTextField(labelWithString: "Key correction moves notes by at most one semitone.")
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.frame = NSRect(x: 0, y: 5, width: 300, height: 18)
+        controls.addSubview(pitchMenu)
+        controls.addSubview(keyMenu)
+        controls.addSubview(snap)
+        controls.addSubview(hint)
+        alert.accessoryView = controls
+        if shifts.count == 1 {
+            alert.informativeText += " Shifting an octave would put notes outside E2–A5."
+        }
+        alert.addButton(withTitle: targetPhraseID == nil ? "Replace melody" : "Replace phrase").keyEquivalent = ""
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        guard self.melodyRequest == request, self.currentSong == current else {
+            self.problem = "The song or take changed during confirmation. Try again."
+            return false
+        }
+        let choice = pitchMenu.indexOfSelectedItem
+        guard shifts.indices.contains(choice),
+              let shifted = shiftedMelody(updated.phrases, target: targetPhraseID, octaves: shifts[choice]) else {
+            self.problem = "Choose an octave that keeps every note within E2–A5."
+            return false
+        }
+        let keyIndex = keyMenu.indexOfSelectedItem - 1
+        let key = keys.indices.contains(keyIndex) ? keys[keyIndex] : nil
+        guard let adjusted = adjustedTake(shifted, song: current, target: targetPhraseID,
+                                          key: key, snapBeats: snap.state == .on) else {
+            self.problem = "Check the detected notes and selected key. No notes changed."
+            return false
+        }
+        updated.phrases = adjusted
+        updated.lastNoteSources = nil
+        if let key = self.player.key, songPlaybackUses(key, songID: current.id) { self.player.stop() }
+        self.currentSong = updated
+        self.melodyUndo = MelodyUndo(before: current, accepted: updated)
+        melodyRequest = nil
+        return true
     }
 
     func suggestInstrumentals() {
@@ -1864,11 +2422,11 @@ final class Store: ObservableObject {
 
     func fitTiming(phraseIndex: Int? = nil, matchBacking: Bool = false) {
         let song = currentSong
-        if song.phrases.count == 1,
+        if song.phrases.count == 1 || (song.hummedLines == true && !song.phrases.isEmpty),
            song.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
            song.lyrics != song.fittedLyrics,
-           song.phrases[0].notes.allSatisfy({ $0.lyric.trimmingCharacters(in: .whitespaces).isEmpty }) {
-            fitLyrics(targetPhraseIndex: 0) { [weak self] in self?.fitTiming(phraseIndex: phraseIndex, matchBacking: matchBacking) }
+           song.phrases.allSatisfy({ $0.notes.allSatisfy { $0.lyric.trimmingCharacters(in: .whitespaces).isEmpty } }) {
+            fitLyrics(targetPhraseIndex: song.hummedLines == true ? nil : 0) { [weak self] in self?.fitTiming(phraseIndex: phraseIndex, matchBacking: matchBacking) }
             return
         }
         let seconds = (song.backingEnd ?? song.backingDuration) - song.backingStart
@@ -1935,6 +2493,50 @@ final class Store: ObservableObject {
         let rawText = song.lyrics ?? ""
         guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             problem = "Enter lyrics first."
+            return
+        }
+        if song.hummedLines == true {
+            let lines = rawText.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let selected: [String]
+            if let p = targetPhraseIndex, song.phrases.indices.contains(p),
+               lines.count == song.phrases.count || lines.count == 1 {
+                selected = [lines.count == 1 ? lines[0] : lines[p]]
+            } else if targetPhraseIndex == nil, lines.count == song.phrases.count {
+                selected = lines
+            } else {
+                problem = "Enter one lyric line per phrase (\(song.phrases.count) total), or select a phrase and enter just its line."
+                return
+            }
+            engine.send("lyrics", ["text": selected.joined(separator: "\n"), "phrases": []]) { [weak self] event in
+                guard let self, self.currentSong == song else { return }
+                guard let items = event.data["phrases"] as? [[String: Any]] else {
+                    self.problem = event.message
+                    return
+                }
+                let labels = items.map { item in
+                    (item["notes"] as? [[String: Any]] ?? []).map { $0["lyric"] as? String ?? "" }
+                }
+                guard let phrases = fittedHum(song, lines: selected, syllables: labels, target: targetPhraseIndex) else {
+                    self.problem = "Check that each line has words and enough note time for its syllables. No notes changed."
+                    return
+                }
+                let indices = targetPhraseIndex.map { [$0] } ?? Array(song.phrases.indices)
+                if indices.enumerated().contains(where: { labels[$0.offset].count != song.phrases[$0.element].notes.count }) {
+                    let alert = NSAlert()
+                    alert.messageText = "Adjust notes within each line?"
+                    alert.informativeText = "Extra notes repeat the final syllable. Longer lines split long notes. Other lines keep their timing."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Fit lyrics")
+                    guard alert.runModal() == .alertSecondButtonReturn, self.currentSong == song else { return }
+                }
+                var updated = song
+                updated.phrases = phrases
+                updated.fittedLyrics = targetPhraseIndex == nil || phrases.count == 1 ? rawText : nil
+                updated.lastNoteSources = nil
+                self.currentSong = updated
+                then?()
+            }
             return
         }
         let payload = buildScoreDictionary(for: song, relativeToClips: false)
@@ -2067,6 +2669,7 @@ final class Store: ObservableObject {
                 return
             }
             var updated = song
+            updated.hummedLines = nil
             updated.phrases = items.map { item in
                 let notes = (item["notes"] as? [[String: Any]] ?? []).map { note in
                     SongNote(
@@ -2140,6 +2743,9 @@ final class Store: ObservableObject {
     }
 
     private func songsChanged(from old: [SongProject]) {
+        if let undo = melodyUndo, loadingFromDisk || !songs.contains(undo.accepted) {
+            melodyUndo = nil
+        }
         guard !loadingFromDisk else { return }
         let before = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for song in songs where before[song.id] != song {
@@ -2269,6 +2875,10 @@ final class Store: ObservableObject {
     }
 
     private func clearSinger(_ id: UUID) {
+        if let prior = melodyUndo?.before,
+           prior.defaultClipID == id || prior.phrases.contains(where: { $0.voiceClipID == id }) {
+            melodyUndo = nil
+        }
         for i in songs.indices {
             if songs[i].defaultClipID == id { songs[i].defaultClipID = voices.first?.id ?? singingClips.first?.id }
             for j in songs[i].phrases.indices where songs[i].phrases[j].voiceClipID == id {
@@ -2443,11 +3053,11 @@ final class Store: ObservableObject {
     func renderCurrentSong() {
         guard ready, !singingBusy else { return }
         let song = currentSong
-        if song.phrases.count == 1,
+        if song.phrases.count == 1 || (song.hummedLines == true && !song.phrases.isEmpty),
            song.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
            song.lyrics != song.fittedLyrics,
-           song.phrases[0].notes.allSatisfy({ $0.lyric.trimmingCharacters(in: .whitespaces).isEmpty }) {
-            fitLyrics(targetPhraseIndex: 0) { [weak self] in self?.renderCurrentSong() }
+           song.phrases.allSatisfy({ $0.notes.allSatisfy { $0.lyric.trimmingCharacters(in: .whitespaces).isEmpty } }) {
+            fitLyrics(targetPhraseIndex: song.hummedLines == true ? nil : 0) { [weak self] in self?.renderCurrentSong() }
             return
         }
         if let warning = song.scoreWarning { problem = warning; return }

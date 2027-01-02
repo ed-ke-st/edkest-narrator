@@ -19,7 +19,21 @@ The app suggests trim boundaries and a pitch when it finds a clear voiced sound.
 
 - **Create melody** analyzes the backing and drafts a tune for the lyrics. Use **Preview tune** to hear a synthesized tone over the track. Edit the key or chords, then apply the changes. **Try another** varies the tune and retains edited notes when their syllable positions still match.
 - **Timing tools → Melody from a sung guide…** imports a solo vocal up to three minutes long. Align its start with the trimmed backing. The detector smooths vibrato, estimates overall tuning and looks for volume dips between repeated pitches. The confirmation shows the note count and reports tuning offsets above 30 cents. Review the roll before fitting words. A continuous repeated pitch may appear as one note.
-- **Narrator → Timing tools → Hum the melody…** plays a four-click count-in and the backing while recording. Wear headphones, press **Start**, then **Use this take**. Check the detected notes before replacing the melody. Cancel to keep the current melody. Audio device latency can affect alignment.
+- **Narrator → Timing tools → Hum the melody…** lets you practice a line with the backing before recording. Use headphones to keep the backing out of the microphone.
+
+### Hum one line in time
+
+1. Under **Melody to replace**, choose the phrase you want to redo. Check the target times and syllables. Times start at zero at the beginning of the trimmed backing, even if you selected a later phrase.
+2. Choose **Practice**. The backing plays after four clicks with the microphone off. Wait through the countdown. At **Hum now**, follow the large syllable and the bar showing how long to hold it. **Rest** means to leave a gap. **Stop humming** marks the end of the line. Choose **End practice** to return.
+3. Choose **Start recording**. Stay quiet until your cue. Hum one distinct note for each existing syllable. If two notes have the same pitch, separate them with a slight break. At the end of a selected line, stay quiet. Playback stops half a second after the last cue, subject to the track trim. For a whole melody choose **Finish recording** when done.
+4. In **Review your take**, compare **Play recording** with **Play edited notes**. The second version plays tones at the edited pitches and times. Use the play button on a row to hear that part of the recording.
+5. For a line with lyrics, match the note count to the syllables. **Remove** deletes a detection without moving later notes. **Split** divides a long note into equal durations. **Add missing cue** restores an original note when its time slot is clear. Change pitch with the stepper. **Undo edit** reverses the last change. **Another take** discards this attempt and starts a fresh count-in.
+6. **Use this take** becomes available when the notes fit. It opens the final confirmation. Leave the pitch and timing controls unchanged to keep what you sang, or try a different octave, key or half-beat correction. Cancelling the confirmation returns to the editable take. Cancelling the review discards it. **Replace phrase** keeps the neighboring phrases. Listen with **Preview tune**. To revert, use **Undo melody** before making any other edit or quitting.
+
+If the take crosses a neighboring phrase, compare the detected times with the target. An early start can come from sound picked up before the first cue. If the end is late, release the last note earlier. If the note count differs, listen for extra detections or two syllables that sounded like one long note. Device latency can affect alignment.
+
+For **Whole melody**, existing notes are a guide. With a new song, hum freely and leave about half a second of silence between lines. After accepting the take, enter one lyric line per detected phrase and choose **Fit lyrics to notes**.
+
 
 ## Beat grid and tempo
 

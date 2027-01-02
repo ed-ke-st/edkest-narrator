@@ -23,7 +23,7 @@ This is early software, shared while it still has rough edges. Expect bugs.
 - **Narration** is the more established part. Listen through every reading before you use it.
 - **Singing is experimental.** Automated checks use synthetic tones, so they say nothing about how natural a voice sounds.
 - **Microphone features need more real-world testing**, especially humming a melody, karaoke recording and phone import, and Bluetooth headphones.
-- **Not built yet:** fitting hummed lyrics line by line, taking a melody from a song that already has vocals, and a stronger pitch tracker for noisy guides.
+- **Not built yet:** taking a melody from a song that already has vocals, and a stronger pitch tracker for noisy guides.
 - **No ready-made download.** You build the apps from source.
 - **Some hands-on checks are unfinished**, including a clean Mac setup, speech in every offered language and VoiceOver. The [release checklist](docs/release.md) shows what has been checked and what is left.
 
@@ -86,6 +86,10 @@ Listen through for mispronunciations and missed or repeated words. Only reproduc
 ## Make a song
 
 Open **Singing** in either app. Import a backing track, choose a singer and enter one line of lyrics per phrase. Choose **Create melody** to draft a tune from the track’s harmony, then use **Preview tune** to hear the notes over the backing. You can also import a solo vocal guide or, in Narrator, hum along to the backing with headphones.
+
+In Narrator, choose **Whole melody** or one phrase before humming. Choose **Practice** to follow the cues without using the microphone. The backing starts at the beginning of the trim. For a single phrase, choose **Start recording**, wait for **Hum now**, then follow the syllables until **Stop humming**. The line stops automatically. Listen to the recording, edit the detected notes or try another take before replacing anything. For a whole melody, leave a gap of at least 350 ms between lines and enter one lyric line per detected phrase.
+
+Before accepting the notes you can change the octave, adjust pitches to the key or move starts near a half beat onto the grid. **Undo melody** restores the song from before the last accepted hum or guide. Use it before making another edit or closing the app.
 
 Use **Record a voice** to collect syllables in Karaoke mode or import a phone recording. **Render mix** produces the vocal and backing mix. Use only recordings and voices you have permission to use. The [singing guide](docs/singing.md) covers timing, editing, phone import and score files.
 
