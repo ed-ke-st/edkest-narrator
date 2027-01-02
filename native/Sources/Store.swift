@@ -1075,18 +1075,7 @@ struct HumDraft {
             let action = notes.count > n ? "Remove" : "Add"
             return "\(action) \(count) more \(count == 1 ? "note" : "notes") to keep all \(n) syllables."
         }
-        let limit = (song.backingEnd ?? song.backingDuration) - song.backingStart
-        for (i, note) in notes.enumerated() {
-            let start = song.seconds(at: note.beat)
-            let end = song.seconds(at: note.beat + note.beats)
-            if !noteStartsAtOrAfterBacking(note, song: song) {
-                return "Move note \(i+1) so it starts at or after the backing."
-            }
-            if !(40...81).contains(note.midi) || !(0.09999...12.00001).contains(end - start)
-                || (limit > 0 && song.offset + end > limit + 0.00001) {
-                return "Check note \(i+1). Keep it within the backing, E2–A5 and 0.1–12 seconds."
-            }
-        }
+        if let problem = hummedNotesProblem(notes, song: song) { return problem }
         if let target {
             do {
                 _ = try replacingHummedLine(in: song.phrases, snapshot: song.phrases, target: target, with: notes)
@@ -1142,8 +1131,7 @@ struct HumDraft {
     var availableCues: [SongNote] {
         guard let target, let phrase = song.phrases.first(where: { $0.id == target }) else { return [] }
         return phrase.notes.filter { cue in
-            guard cue.beat.isFinite, cue.beats.isFinite, cue.beats > 0,
-                  (cue.beat + cue.beats).isFinite else { return false }
+            guard hummedNoteProblem(cue, number: 1, song: song) == nil else { return false }
             return !notes.contains { $0.beat < cue.beat + cue.beats - 1e-9 && cue.beat < $0.beat + $0.beats - 1e-9 }
         }
     }
@@ -1176,6 +1164,47 @@ func clampHummedNotesToBacking(_ notes: [SongNote], song: SongProject) -> [SongN
 func noteStartsAtOrAfterBacking(_ note: SongNote, song: SongProject) -> Bool {
     let start = song.seconds(at: note.beat)
     return start.isFinite && (song.offset + start).isFinite && song.offset + start >= -0.00001
+}
+
+func hummedNoteProblem(_ note: SongNote, number: Int, song: SongProject) -> String? {
+    guard note.beat.isFinite, note.beats.isFinite, note.beats > 0,
+          (note.beat + note.beats).isFinite else {
+        return "Note \(number) has invalid timing. Remove it or try another take."
+    }
+    guard note.beat >= 0 else {
+        return "Note \(number) starts before beat zero. Remove it or try another take."
+    }
+    let start = song.seconds(at: note.beat)
+    let end = song.seconds(at: note.beat + note.beats)
+    let duration = end - start
+    guard start.isFinite, end.isFinite, duration.isFinite, duration > 0 else {
+        return "Note \(number) has invalid timing. Remove it or try another take."
+    }
+    guard noteStartsAtOrAfterBacking(note, song: song) else {
+        return "Note \(number) starts before the backing. Cancel and adjust beat zero, or try another take."
+    }
+    guard (40...81).contains(note.midi) else {
+        return "Note \(number) is outside E2–A5. Adjust its pitch or remove it."
+    }
+    guard duration >= 0.09999 else {
+        return "Note \(number) is shorter than 0.1 seconds. Try another take with an earlier final note."
+    }
+    guard duration <= 12.00001 else {
+        return "Note \(number) is longer than 12 seconds. Split it or try another take."
+    }
+    let limit = (song.backingEnd ?? song.backingDuration) - song.backingStart
+    if limit.isFinite, limit > 0, song.offset + end > limit + 0.00001 {
+        return "Note \(number) ends past the backing trim. Try another take ending sooner."
+    }
+    return nil
+}
+
+func hummedNotesProblem(_ notes: [SongNote], song: SongProject) -> String? {
+    guard !notes.isEmpty else { return "No notes yet. Try another take." }
+    for (index, note) in notes.enumerated() {
+        if let problem = hummedNoteProblem(note, number: index + 1, song: song) { return problem }
+    }
+    return nil
 }
 
 enum HumLineError: Error, Equatable {
@@ -2211,8 +2240,8 @@ final class Store: ObservableObject {
             problem = "The song or take changed. Record again."
             return false
         }
-        guard notes.allSatisfy({ noteStartsAtOrAfterBacking($0, song: current) }) else {
-            problem = "Move every note so it starts at or after the backing."
+        if let noteProblem = hummedNotesProblem(notes, song: current) {
+            problem = noteProblem
             return false
         }
         var updated = current
@@ -2236,16 +2265,6 @@ final class Store: ObservableObject {
                 return false
             } catch {
                 self.problem = "Couldn’t match this take to the selected line. Select the phrase again and retry."
-                return false
-            }
-            let end = (current.backingEnd ?? current.backingDuration) - current.backingStart
-            guard notes.allSatisfy({ note in
-                let start = current.seconds(at: note.beat)
-                let stop = current.seconds(at: note.beat + note.beats)
-                return (0.09999...12.00001).contains(stop - start)
-                    && (end <= 0 || current.offset + stop <= end + 0.00001)
-            }) else {
-                self.problem = "Check that the line fits the backing and each note lasts 0.1–12 seconds."
                 return false
             }
             guard let index = current.phrases.firstIndex(where: { $0.id == target }) else { return false }

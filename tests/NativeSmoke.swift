@@ -287,13 +287,37 @@ struct NativeSmoke {
         let clipped = clampHummedNotesToBacking([held], song: heldSong)
         precondition(clipped.count == 1 && abs(heldSong.seconds(at: clipped[0].beat + clipped[0].beats) - 10) < 1e-8)
         precondition(HumDraft(song: heldSong, target: nil, request: UUID(), tuning: nil, notes: clipped).issue == nil)
+        precondition(hummedNotesProblem([SongNote(beat: 20.1, beats: 0.2, midi: 60)], song: heldSong) != nil)
+        let shortHeld = SongNote(beat: 19.9, beats: 0.2, midi: 60)
+        let shortClip = clampHummedNotesToBacking([shortHeld], song: heldSong)
+        precondition(hummedNotesProblem(shortClip, song: heldSong)?.contains("earlier final note") == true)
+
+        let tracked = [0.0, 0.46, 1.12, 1.58, 2.31, 2.87, 3.49, 3.98,
+                       4.68, 5.26, 5.93, 6.51, 7.18, 7.73, 8.37, 8.91, 9.51, 10.2]
+        for grid in [nil, tracked] as [[Double]?] {
+            for offset in [-0.05, 0.0, 0.1] {
+                for trim in [(0.0, 10.0), (2.0, 12.0)] {
+                    let song = SongProject(bpm: 120, beatGrid: grid, offset: offset,
+                                           backingStart: trim.0, backingEnd: trim.1)
+                    let limit = trim.1 - trim.0
+                    let playableEnd = limit - offset
+                    let start = song.beat(at: playableEnd - 0.25)
+                    let overrun = song.beat(at: playableEnd + 0.25) - start
+                    let note = SongNote(beat: start, beats: overrun, midi: 60)
+                    let bounded = clampHummedNotesToBacking([note], song: song)
+                    let end = song.offset + song.seconds(at: bounded[0].beat + bounded[0].beats)
+                    precondition(abs(end - limit) < 1e-7)
+                    precondition(hummedNotesProblem(bounded, song: song) == nil)
+                }
+            }
+        }
 
         let earlyPhrase = SongPhrase(notes: [SongNote(beat: 0, beats: 0.25, midi: 60, lyric: "la")])
         let earlySong = SongProject(bpm: 120, offset: -0.05, phrases: [earlyPhrase])
         let early = earlyPhrase.notes[0]
         precondition(!noteStartsAtOrAfterBacking(early, song: earlySong))
         precondition(HumDraft(song: earlySong, target: earlyPhrase.id, request: UUID(), tuning: nil,
-                              notes: [early]).issue?.contains("at or after the backing") == true)
+                              notes: [early]).issue?.contains("starts before the backing") == true)
 
         let zeroCue = SongNote(beat: 2, beats: 0, midi: 60, lyric: "la")
         let zeroPhrase = SongPhrase(notes: [zeroCue])
@@ -302,6 +326,18 @@ struct NativeSmoke {
         precondition(zeroDraft.availableCues.isEmpty)
         zeroDraft.insertCue(zeroCue.id)
         precondition(zeroDraft.notes.isEmpty)
+
+        let unusableCues = [
+            SongNote(beat: -1, beats: 1, midi: 60),
+            SongNote(beat: 0, beats: 0.25, midi: 60),
+            SongNote(beat: 1, beats: 1e-10, midi: 60),
+            SongNote(beat: 20, beats: 0.25, midi: 60),
+            SongNote(beat: 1, beats: 0.25, midi: 60)
+        ]
+        let cuePhrase = SongPhrase(notes: unusableCues)
+        let cueSong = SongProject(bpm: 120, offset: -0.05, backingDuration: 10, phrases: [cuePhrase])
+        let cueDraft = HumDraft(song: cueSong, target: cuePhrase.id, request: UUID(), tuning: nil, notes: [])
+        precondition(cueDraft.availableCues == [unusableCues[4]])
 
         let guide = (0..<9).map { SongNote(beat: Double($0), beats: 1, midi: 60, lyric: "la") }
         let phrase = SongPhrase(notes: guide)
