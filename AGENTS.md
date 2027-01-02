@@ -4,7 +4,7 @@ Work locally in the repository opened in the owner's editor (for example, Zed or
 
 ## Product context and handoff
 
-For substantial sessions, follow [PROJECT-HANDOFF.md](docs/team/PROJECT-HANDOFF.md). Use owner-approved product context as a dated local snapshot, reconcile it with live repository evidence, and prepare a sanitized engineering handoff at the end. Existing team permissions, issue claims, reserved builds and merge approvals remain unchanged. No direct access to an external workspace is assumed.
+For substantial sessions, follow [PROJECT-HANDOFF.md](docs/team/PROJECT-HANDOFF.md). Start with an authenticated read of the owner's ChatGPT Space and maintain dated, Git-ignored snapshots for fallback. Reconcile product context with GitHub and prepare a sanitized engineering handoff. Existing team permissions, issue claims, reserved builds and merge approvals remain unchanged.
 
 ## Team mode
 
