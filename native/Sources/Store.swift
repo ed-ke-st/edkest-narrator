@@ -961,12 +961,12 @@ struct SongProject: Codable, Identifiable, Hashable {
                 }
                 let start = song.offset + seconds(at: note.beat)
                 let dur = seconds(at: note.beat + note.beats) - seconds(at: note.beat)
-                if dur < 0.09999 || dur > 12.00001 { return "“\(note.lyric)” needs a length of 0.1–12 seconds. Use Fit timing." }
-                if start < prevEnd - 0.00001 { return "“\(note.lyric)” starts too early at beat \(note.beat). Use Fit timing." }
+                if dur < 0.09999 || dur > 12.00001 { return "“\(note.lyric)” needs a length of 0.1–12 seconds. Open Timing tools and choose Fit timing for song." }
+                if start < prevEnd - 0.00001 { return "“\(note.lyric)” starts too early at beat \(note.beat). Open Timing tools and choose Fit timing for song." }
                 prevEnd = start + dur
                 let available = (song.backingEnd ?? song.backingDuration) - song.backingStart
                 if available > 0 && prevEnd > available + 0.00001 {
-                    return String(format: "“%@” ends %.2f s past the trim. Extend the track or use Fit timing.", note.lyric, prevEnd - available)
+                    return String(format: "“%@” ends %.2f s past the trim. Extend the track or choose Fit timing for song in Timing tools.", note.lyric, prevEnd - available)
                 }
             }
         }

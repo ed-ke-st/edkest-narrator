@@ -881,7 +881,7 @@ struct SingingEditorView: View {
                         Button("Fit lyrics to notes") {
                             store.fitLyrics(targetPhraseIndex: lyricsTarget)
                         }
-                        .buttonStyle(Outlined(height: 30))
+                        .buttonStyle(Filled(height: 30))
                         .disabled(song.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
                         Button("Create melody") {
                             store.composeMelody(tryAnother: false, keyOverride: "", chordsOverride: "")
@@ -955,9 +955,9 @@ struct SingingEditorView: View {
                                 Button("Spread over backing") { store.fitTiming(matchBacking: true) }
                                     .disabled(backingURL == nil || store.singingBusy)
                                     .help("Fit lines from the first note to the end of the backing. You see a preview first.")
-                                Button("Fix overlaps") { store.fitTiming(phraseIndex: nil) }
+                                Button("Fit timing for song") { store.fitTiming(phraseIndex: nil) }
                                     .disabled(backingURL == nil || store.singingBusy)
-                                    .help("Move overlapping notes forward across the whole song.")
+                                    .help("Resolve overlaps and fit notes inside the backing trim across all phrases.")
                                 Button("Hum the melody…") { showHum = true }
                                     .disabled(backingURL == nil || store.singingBusy)
                                     .help("Sing along with the backing track and turn it into notes.")
@@ -975,13 +975,8 @@ struct SingingEditorView: View {
                     if let warning = validation, song.hasWords {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.accentText)
-                            Text(warning.replacingOccurrences(of: "Use Fit timing.", with: "Press Fix timing."))
+                            Text(warning)
                                 .font(.system(size: 12)).foregroundStyle(Color.accentText)
-                            Spacer()
-                            if backingURL != nil {
-                                Button("Fix timing") { store.fitTiming(phraseIndex: nil) }
-                                    .buttonStyle(Outlined(height: 26)).disabled(store.singingBusy)
-                            }
                         }
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.chosen.opacity(0.45), in: .rect(cornerRadius: 8))
@@ -1043,10 +1038,12 @@ struct SingingEditorView: View {
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .disabled(store.allSingers.isEmpty)
-                Button("Fit timing") { store.fitTiming(phraseIndex: pIndex) }
-                    .buttonStyle(Quiet())
-                    .disabled(store.backingURL(of: store.currentSong) == nil || store.singingBusy)
-                    .help("Fit timing only for Phrase \(pIndex + 1)")
+                if showTimingTools {
+                    Button("Fit timing") { store.fitTiming(phraseIndex: pIndex) }
+                        .buttonStyle(Quiet())
+                        .disabled(store.backingURL(of: store.currentSong) == nil || store.singingBusy)
+                        .help("Fit timing only for Phrase \(pIndex + 1)")
+                }
                 Button { addNote(to: pIndex) } label: { Label("Note", systemImage: "plus") }
                     .buttonStyle(Quiet())
                 Button { confirmPhraseRemoval(phrase.id) } label: { Image(systemName: "trash").font(.system(size: 12)) }

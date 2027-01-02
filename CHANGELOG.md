@@ -4,6 +4,7 @@
 
 ### Narrator
 
+- Keep **Fit lyrics to notes** visible and group whole-song and single-phrase timing corrections under **Timing tools**.
 - Keep repeated short paragraphs separate and follow the original voice and reading when a duplicate is pasted. Stopping a new take restores the previous choice even if the original moved.
 
 - Choose the current chapter or entire project in either inspector layout. Preview a selection or the first passage, and use ⌘Return for the main action.
