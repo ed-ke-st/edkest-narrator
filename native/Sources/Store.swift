@@ -81,12 +81,84 @@ struct VoiceAssignment: Codable, Hashable {
     let voiceID: UUID
     var take = 0
     var count = 1
+    /// The saved reading picked for this passage, when it isn't from the current settings.
+    var pin: String?
+    /// Identifies an in-flight retake while its passage is rebased after an edit.
+    var retakeID: UUID?
+}
+
+/// One saved reading of a passage. The file's name is a hash, so what made it is kept here.
+struct Reading: Codable, Hashable {
+    let file: String
+    let delivery: Delivery
+    let voiceID: UUID
+    let take: Int
+    let seconds: Double
+
+    /// The style, or the expressiveness when no style matches. Pace and pauses apply to every reading.
+    var settingsLabel: String {
+        if let style = NarrationStyle.allCases.first(where: { $0.settings.delivery == delivery }) { return style.name }
+        let label = String(format: "Expressiveness %.2f", delivery.temperature)
+        return Delivery(temperature: delivery.temperature) == delivery ? label : label + ", custom sampling"
+    }
 }
 
 /// One occurrence of a line within a chapter.
 struct PassageKey: Codable, Hashable {
     let text: String
     let occurrence: Int
+}
+
+/// One character edit as the text system reported it. Offsets and lengths are UTF-16 units.
+struct TextChange {
+    let location: Int
+    let removed: Int
+    let inserted: Int
+    /// The whole text after this edit.
+    let result: String
+    /// The edit came from undo or redo.
+    var restoring = false
+}
+
+/// Carries [oldStart, newStart, length] code-point spans through one edit of `current`.
+/// Returns nil when the reported range doesn't account for the difference.
+private func carry(_ spans: [[Int]], from current: String, through change: TextChange) -> [[Int]]? {
+    let old = Array(current.utf16), new = Array(change.result.utf16)
+    let start = change.location
+    guard start >= 0, change.removed >= 0, change.inserted >= 0,
+          change.removed <= old.count, start <= old.count - change.removed,
+          change.inserted <= new.count, start <= new.count - change.inserted,
+          old.count - change.removed == new.count - change.inserted,
+          old[..<start] == new[..<start],
+          old[(start + change.removed)...] == new[(start + change.inserted)...] else { return nil }
+    // Only whole code points outside the edit survive, even if the range splits a surrogate pair.
+    func whole(_ scalars: some Sequence<Unicode.Scalar>, within limit: Int) -> Int {
+        var count = 0, used = 0
+        for scalar in scalars {
+            used += UTF16.width(scalar)
+            if used > limit { break }
+            count += 1
+        }
+        return count
+    }
+    let prefix = whole(current.unicodeScalars, within: start)
+    let suffix = whole(current.unicodeScalars.reversed(), within: old.count - start - change.removed)
+    let count = current.unicodeScalars.count
+    let shift = change.result.unicodeScalars.count - count
+    var out: [[Int]] = []
+    for span in spans {
+        for (lower, upper, move) in [(0, prefix, 0), (count - suffix, count, shift)] {
+            let from = max(span[1], lower), to = min(span[1] + span[2], upper)
+            guard from < to else { continue }
+            let piece = [span[0] + from - span[1], from + move, to - from]
+            if let last = out.last, last[0] + last[2] == piece[0], last[1] + last[2] == piece[1] {
+                out[out.count - 1][2] += piece[2]
+            } else {
+                out.append(piece)
+            }
+        }
+    }
+    return out
 }
 
 struct Chapter: Codable, Identifiable, Hashable {
@@ -96,13 +168,52 @@ struct Chapter: Codable, Identifiable, Hashable {
     var previousText: String?
     /// Passages whose voice is a guess after an edit.
     var review: [PassageKey]?
+    /// Text untouched since `previousText`, as [oldStart, newStart, length] in code points.
+    /// Nil when the edits weren't all captured.
+    var kept: [[Int]]?
 
-    mutating func edit(_ newText: String) {
+    /// `changes` are the edits reported since the last call, oldest first.
+    mutating func edit(_ newText: String, changes: [TextChange] = []) {
+        // String equality ignores normalization, which would move code-point offsets.
+        func same(_ a: String, _ b: String) -> Bool { a.unicodeScalars.elementsEqual(b.unicodeScalars) }
+        guard !same(text, newText) else { return }
         let tracked = assignments?.isEmpty == false || review?.isEmpty == false
-        if tracked && previousText == nil && text != newText {
+        if tracked && previousText == nil {
             previousText = text
+            kept = Self.unchanged(text)
+        }
+        if previousText != nil {
+            var spans = provenKept
+            var current = text
+            for change in changes {
+                spans = spans.flatMap { carry($0, from: current, through: change) }
+                current = change.result
+            }
+            if !same(current, newText) { spans = nil }
+            kept = spans
+        } else {
+            kept = nil
         }
         text = newText
+    }
+
+    private static func unchanged(_ text: String) -> [[Int]] {
+        text.isEmpty ? [] : [[0, 0, text.unicodeScalars.count]]
+    }
+
+    /// `kept`, provided every span is in order and still matches both texts.
+    var provenKept: [[Int]]? {
+        guard let previousText, let kept else { return nil }
+        let old = Array(previousText.unicodeScalars), new = Array(text.unicodeScalars)
+        var oldEnd = 0, newEnd = 0
+        for span in kept {
+            guard span.count == 3, span[0] >= oldEnd, span[1] >= newEnd, span[2] > 0,
+                  span[2] <= old.count, span[0] <= old.count - span[2],
+                  span[2] <= new.count, span[1] <= new.count - span[2],
+                  old[span[0]..<span[0] + span[2]] == new[span[1]..<span[1] + span[2]] else { return nil }
+            (oldEnd, newEnd) = (span[0] + span[2], span[1] + span[2])
+        }
+        return kept
     }
 
     mutating func applyAssignments(_ items: [[String: Any]], review flagged: [[String: Any]] = []) {
@@ -112,7 +223,8 @@ struct Chapter: Codable, Identifiable, Hashable {
                   let text = item["text"] as? String, let occurrence = item["occurrence"] as? Int else { return nil }
             let rule = old[index]
             if text == rule.text { return VoiceAssignment(text: text, occurrence: occurrence, voiceID: rule.voiceID,
-                                                            take: rule.take, count: rule.count) }
+                                                            take: rule.take, count: rule.count, pin: rule.pin,
+                                                            retakeID: rule.retakeID) }
             return VoiceAssignment(text: text, occurrence: occurrence, voiceID: rule.voiceID)
         }
         assignments = updated.isEmpty ? nil : updated
@@ -122,6 +234,7 @@ struct Chapter: Codable, Identifiable, Hashable {
         }
         review = keys.isEmpty ? nil : keys
         previousText = nil
+        kept = nil
     }
 
     func needsReview(_ passage: Passage) -> Bool {
@@ -135,6 +248,21 @@ struct Chapter: Codable, Identifiable, Hashable {
 
     func assignment(for passage: Passage) -> VoiceAssignment? {
         assignments?.first { $0.text == passage.text && $0.occurrence == passage.occurrence }
+    }
+
+    /// Roll back only the take that is still in the state started by this job.
+    mutating func undoTake(from started: VoiceAssignment, to previous: VoiceAssignment) {
+        guard let token = started.retakeID,
+              let i = assignments?.firstIndex(where: { $0.retakeID == token }) else { return }
+        assignments?[i].take = previous.take
+        assignments?[i].count = previous.count
+        assignments?[i].pin = previous.pin
+        assignments?[i].retakeID = nil
+    }
+
+    mutating func finishTake(_ token: UUID) {
+        guard let i = assignments?.firstIndex(where: { $0.retakeID == token }) else { return }
+        assignments?[i].retakeID = nil
     }
 
     mutating func assign(_ voiceID: UUID?, to passage: Passage) {
@@ -179,6 +307,164 @@ struct Project: Codable, Identifiable, Hashable {
     var created = Date()
     /// Hand-set delivery from before a style was chosen, so it can be restored.
     var customDelivery: DeliverySettings?
+    /// Every saved reading, by language and passage text.
+    var readings: [String: [Reading]]?
+    /// The reading last in use for a passage text and voice. It stays until the current settings have one.
+    var lastReading: [String: String]?
+    /// Readings picked for passages in the default voice. Assigned passages keep theirs with the voice.
+    var pins: [String: String]?
+
+    func readingKey(_ text: String) -> String { "\(language)|\(text)" }
+
+    private func lastKey(_ text: String, _ voiceID: UUID?) -> String {
+        readingKey(text) + "|" + (voiceID?.uuidString ?? "")
+    }
+
+    /// Lists each file once, including in lists saved with repeats.
+    mutating func record(_ found: [Reading], for text: String) {
+        let key = readingKey(text), known = readings?[key] ?? []
+        var files = Set<String>()
+        let merged = (known + found).filter { files.insert($0.file).inserted }
+        if merged == known { return }
+        if readings == nil { readings = [:] }
+        readings?[key] = merged
+    }
+
+    /// An assigned passage keeps its own history, apart from repeats of the same line.
+    private func passageKey(_ text: String, _ occurrence: Int, chapterID: UUID, language: String) -> String {
+        "\(language)|\(chapterID)|\(occurrence)|\(text)|"
+    }
+
+    /// Remembers the reading in use, so it can stand in after the settings or voice change.
+    /// Assigned passages only fill gaps in the history shared by their text.
+    mutating func remember(_ file: String, for passage: Passage, in chapter: Chapter, voiceID: UUID?) {
+        var next = lastReading ?? [:]
+        let shared = [lastKey(passage.text, voiceID), lastKey(passage.text, nil)]
+        if chapter.assignment(for: passage) == nil {
+            for key in shared { next[key] = file }
+        } else {
+            let own = passageKey(passage.text, passage.occurrence, chapterID: chapter.id, language: language)
+            next[own + (voiceID?.uuidString ?? "")] = file
+            next[own] = file
+            for key in shared where next[key] == nil { next[key] = file }
+        }
+        if next != lastReading { lastReading = next }
+    }
+
+    /// The reading to fall back on, from this voice if there is one.
+    func fallback(for text: String, occurrence: Int? = nil, in chapter: Chapter? = nil, voiceID: UUID?) -> String? {
+        var own: String?
+        if let chapter, let occurrence,
+           chapter.assignment(for: Passage(id: 0, text: text, occurrence: occurrence)) != nil {
+            own = passageKey(text, occurrence, chapterID: chapter.id, language: language)
+        }
+        return own.flatMap { lastReading?[$0 + (voiceID?.uuidString ?? "")] }
+            ?? lastReading?[lastKey(text, voiceID)]
+            ?? readings?[readingKey(text)]?.last { $0.voiceID == voiceID }?.file
+            ?? own.flatMap { lastReading?[$0] }
+            ?? lastReading?[lastKey(text, nil)]
+    }
+
+    /// Applies rebased voice rules. A passage that moved among repeats takes its history with it.
+    mutating func applyAssignments(_ items: [[String: Any]], review: [[String: Any]] = [],
+                                   toChapter index: Int, language: String) {
+        guard var chapter = editions[language]?[index] else { return }
+        let old = chapter.assignments ?? []
+        chapter.applyAssignments(items, review: review)
+        editions[language]?[index] = chapter
+        guard let before = lastReading else { return }
+        let moves: [(from: String, to: String)] = items.compactMap { item in
+            guard let i = item["ruleIndex"] as? Int, old.indices.contains(i),
+                  let text = item["text"] as? String, let occurrence = item["occurrence"] as? Int,
+                  text == old[i].text, occurrence != old[i].occurrence else { return nil }
+            return (passageKey(text, old[i].occurrence, chapterID: chapter.id, language: language),
+                    passageKey(text, occurrence, chapterID: chapter.id, language: language))
+        }
+        // The rest of a key is a voice ID or nothing.
+        func belongs(_ key: String, to prefix: String) -> Bool {
+            key.hasPrefix(prefix) && !key.dropFirst(prefix.count).contains("|")
+        }
+        var next = before.filter { entry in
+            !moves.contains { belongs(entry.key, to: $0.from) || belongs(entry.key, to: $0.to) }
+        }
+        for move in moves {
+            for (key, file) in before where belongs(key, to: move.from) {
+                next[move.to + key.dropFirst(move.from.count)] = file
+            }
+        }
+        if next != before { lastReading = next }
+    }
+
+    func pin(for passage: Passage, in chapter: Chapter) -> String? {
+        if let rule = chapter.assignment(for: passage) { return rule.pin }
+        return pins?[readingKey(passage.text)]
+    }
+
+    /// Include saved picks even when a chapter's passage plan is still loading.
+    func readingChoices(for texts: Set<String>) -> [String: [String: String]] {
+        let prefix = readingKey("")
+        let known = Array((pins ?? [:]).keys) + Array((readings ?? [:]).keys)
+        let pinned = known.filter { $0.hasPrefix(prefix) }
+            .map { String($0.dropFirst(prefix.count)) }
+        var choices: [String: [String: String]] = [:]
+        for text in texts.union(pinned) {
+            var choice: [String: String] = [:]
+            choice["pin"] = pins?[readingKey(text)]
+            choice["last"] = fallback(for: text, voiceID: voiceID)
+            if !choice.isEmpty { choices[text] = choice }
+        }
+        return choices
+    }
+
+    /// Picks a reading of a passage in the current chapter. One from the current settings needs no pin.
+    mutating func pick(_ reading: Reading, for passage: Passage) {
+        let current = passage.currentTakes.contains(reading.file)
+        if let i = chapter.assignments?.firstIndex(where: {
+            $0.text == passage.text && $0.occurrence == passage.occurrence
+        }) {
+            if current { chapters[index].assignments?[i].take = reading.take }
+            chapters[index].assignments?[i].pin = current ? nil : reading.file
+        } else {
+            if current { takes[passage.text] = reading.take }
+            setPin(current ? nil : reading.file, for: passage.text)
+        }
+    }
+
+    /// Picks a reading and remembers it as the one in use.
+    mutating func select(_ reading: Reading, for passage: Passage) {
+        pick(reading, for: passage)
+        remember(reading.file, for: passage, in: chapter,
+                 voiceID: chapter.assignment(for: passage)?.voiceID ?? voiceID)
+    }
+
+    mutating func setPin(_ file: String?, for text: String) {
+        var next = pins ?? [:]
+        next[readingKey(text)] = file
+        pins = next.isEmpty ? nil : next
+    }
+
+    /// Prepares the take to read next with the current settings. Without one yet, the take number stands.
+    mutating func startTake(of passage: Passage) {
+        let another = !passage.currentTakes.isEmpty
+        if let i = chapter.assignments?.firstIndex(where: {
+            $0.text == passage.text && $0.occurrence == passage.occurrence
+        }), var rule = chapter.assignments?[i] {
+            if another {
+                rule.take = rule.count
+                rule.count += 1
+            }
+            rule.pin = nil
+            rule.retakeID = UUID()
+            chapters[index].assignments?[i] = rule
+        } else {
+            if another {
+                let next = takeCount[passage.text] ?? 1
+                takes[passage.text] = next
+                takeCount[passage.text] = next + 1
+            }
+            setPin(nil, for: passage.text)
+        }
+    }
 
     var deliverySettings: DeliverySettings {
         get { DeliverySettings(speed: speed, pauses: pauses, delivery: delivery) }
@@ -778,6 +1064,16 @@ struct NarrationActions {
     }
     var primarySymbol: String { complete ? "play.fill" : "waveform" }
     var primaryDisabled: Bool { scopePassages.isEmpty || busy }
+    /// Says which passages would play with something other than the current settings.
+    var outdated: Int { scopePassages.filter(\.outdated).count }
+    var outdatedNote: String? {
+        switch outdated {
+        case 0: nil
+        case 1: "1 passage uses a take from earlier settings."
+        default: "\(outdated) passages use takes from earlier settings."
+        }
+    }
+    var updateDisabled: Bool { outdated == 0 || busy }
 }
 
 /// Whether Render mix is available in either form of the singing inspector.
@@ -803,6 +1099,85 @@ struct Passage: Identifiable, Hashable {
     var occurrence: Int
     var file: String?
     var seconds: Double?
+    /// The file was made with the current voice and settings.
+    var current = true
+    /// The file is an older reading that was picked on purpose.
+    var pinned = false
+    /// Names of the saved takes made with the current voice and settings.
+    var currentTakes: [String] = []
+    /// Every saved reading of this text that still exists.
+    var readings: [Reading] = []
+
+    /// Plays an earlier reading only because the current settings don't have one yet.
+    var outdated: Bool { file != nil && !current && !pinned }
+    var readingIndex: Int? {
+        guard let file else { return nil }
+        let name = URL(fileURLWithPath: file).lastPathComponent
+        return readings.firstIndex { $0.file == name }
+    }
+}
+
+/// Turns a plan into passages. Lists the readings it reports in the project and fills in the last one used
+/// where the current settings have none.
+func readPlan(_ items: [[String: Any]], for chapter: Chapter, in project: inout Project,
+              search: [(Delivery, UUID)] = [], cache: URL) -> [Passage] {
+    func reading(_ item: [String: Any], _ delivery: Delivery, _ voiceID: UUID) -> Reading? {
+        guard let file = item["file"] as? String, let take = item["take"] as? Int,
+              let seconds = item["seconds"] as? Double else { return nil }
+        return Reading(file: file, delivery: delivery, voiceID: voiceID, take: take, seconds: seconds)
+    }
+    var exists: [String: Bool] = [:]
+    func saved(_ file: String) -> Bool {
+        if let known = exists[file] { return known }
+        let found = FileManager.default.fileExists(atPath: cache.appending(path: file).path)
+        exists[file] = found
+        return found
+    }
+    let drafts = items.enumerated().map { i, item -> (Passage, UUID?) in
+        var passage = Passage(gap: item["gap"] as? Double ?? 0, id: i, text: item["text"] as? String ?? "",
+                              occurrence: item["occurrence"] as? Int ?? 0,
+                              file: item["file"] as? String, seconds: item["seconds"] as? Double)
+        let voiceID = chapter.assignment(for: passage)?.voiceID ?? project.voiceID
+        let found = (item["found"] as? [[String: Any]] ?? []).compactMap { entry -> Reading? in
+            guard let j = entry["search"] as? Int, search.indices.contains(j) else { return nil }
+            return reading(entry, search[j].0, search[j].1)
+        }
+        let takes = item["takes"] as? [[String: Any]] ?? []
+        let current = voiceID.map { voiceID in takes.compactMap { reading($0, project.delivery, voiceID) } } ?? []
+        // The first entry for a file names its voice, so this passage's voice goes first.
+        project.record(found.filter { $0.voiceID == voiceID } + current + found.filter { $0.voiceID != voiceID },
+                       for: passage.text)
+        passage.currentTakes = current.map(\.file)
+        passage.current = item["current"] as? Bool ?? true
+        if let file = passage.file {
+            let name = URL(fileURLWithPath: file).lastPathComponent
+            passage.pinned = !passage.current && project.pin(for: passage, in: chapter) == name
+            // An assigned passage also holds on to an earlier reading in its own voice.
+            let kept = chapter.assignment(for: passage) != nil
+                && project.readings?[project.readingKey(passage.text)]?.first { $0.file == name }?.voiceID == voiceID
+            if passage.current || kept { project.remember(name, for: passage, in: chapter, voiceID: voiceID) }
+        }
+        return (passage, voiceID)
+    }
+    // Fill in after every line is recorded, so repeated lines see the same list.
+    return drafts.map { passage, voiceID in
+        var passage = passage
+        passage.readings = (project.readings?[project.readingKey(passage.text)] ?? []).filter { saved($0.file) }
+        if passage.file == nil {
+            let last = project.fallback(for: passage.text, occurrence: passage.occurrence, in: chapter, voiceID: voiceID)
+            if let reading = passage.readings.first(where: { $0.file == last })
+                ?? passage.readings.last(where: { $0.voiceID == voiceID }) ?? passage.readings.last {
+                passage.file = cache.appending(path: reading.file).path
+                passage.seconds = reading.seconds
+                passage.current = false
+                // Playback and export ask for the remembered one.
+                if reading.voiceID == voiceID || reading.file != last {
+                    project.remember(reading.file, for: passage, in: chapter, voiceID: voiceID)
+                }
+            }
+        }
+        return passage
+    }
 }
 
 struct Job {
@@ -866,6 +1241,8 @@ final class Store: ObservableObject {
     private var planTasks: [UUID: Task<Void, Never>] = [:]
     private var planNumber: [UUID: Int] = [:]
     private var planned: [UUID: Int] = [:]
+    private var passageText: [UUID: String] = [:]
+    private var searchedChapters: Set<String> = []
     /// Only the newest request to listen may put its audio in the player.
     private var listenNumber = 0
     private var joinedAudio: JoinedAudio?
@@ -1253,7 +1630,7 @@ final class Store: ObservableObject {
             let id = project.id
             // Audio already in the player no longer matches these settings.
             if player.key == "joined", let joined = joinedAudio, id == joined.projectID, let last = before[id],
-               last.speed != project.speed || last.pauses != project.pauses || last.takes != project.takes
+               last.speed != project.speed || last.pauses != project.pauses || last.takes != project.takes || last.pins != project.pins
                 || last.delivery != project.delivery || last.voiceID != project.voiceID
                 || playingEditionsChanged(from: last.editions, to: project.editions, playing: joined.chapterIDs) { player.stop() }
             saving = true
@@ -2508,9 +2885,8 @@ final class Store: ObservableObject {
 
     private func request(_ project: Project) -> [String: Any] {
         var out: [String: Any] = [
-            "language": project.language, "variants": project.takes,
-            "settings": ["temperature": project.delivery.temperature, "top_p": project.delivery.topP,
-                         "top_k": Int(project.delivery.topK), "repetition_penalty": project.delivery.repetition],
+            "language": project.language, "variants": project.takes, "counts": project.takeCount,
+            "settings": settings(project.delivery),
         ]
         if let voice = voice(project.voiceID) {
             out["voice"] = ["audio": audio(of: voice).path, "text": voice.text]
@@ -2520,7 +2896,11 @@ final class Store: ObservableObject {
 
     private func chapterBody(_ chapter: Chapter, in project: Project) -> [String: Any] {
         let assignments: [[String: Any]] = (chapter.assignments ?? []).enumerated().map { index, rule in
-            var item: [String: Any] = ["text": rule.text, "occurrence": rule.occurrence, "variant": rule.take, "ruleIndex": index]
+            var item: [String: Any] = ["text": rule.text, "occurrence": rule.occurrence, "variant": rule.take,
+                                       "count": rule.count, "ruleIndex": index]
+            if let pin = rule.pin { item["pin"] = pin }
+            if let last = project.fallback(for: rule.text, occurrence: rule.occurrence, in: chapter,
+                                           voiceID: rule.voiceID) { item["last"] = last }
             if let voice = voice(rule.voiceID) {
                 item["voice"] = ["audio": audio(of: voice).path, "text": voice.text]
             } else {
@@ -2530,6 +2910,7 @@ final class Store: ObservableObject {
         }
         var result: [String: Any] = ["text": chapter.text, "ending": project.ends(chapter), "assignments": assignments]
         if let previousText = chapter.previousText { result["previousText"] = previousText }
+        if let kept = chapter.provenKept { result["kept"] = kept }
         if let review = chapter.review { result["review"] = review.map { ["text": $0.text, "occurrence": $0.occurrence] } }
         return result
     }
@@ -2538,19 +2919,37 @@ final class Store: ObservableObject {
         var out = request(project)
         out["chapters"] = (scope == .chapter ? [project.chapter] : project.chapters)
             .map { chapterBody($0, in: project) }
+        let scoped = (scope == .chapter ? [project.chapter] : project.chapters).flatMap { passages[$0.id] ?? [] }
+        out["readings"] = project.readingChoices(for: Set(scoped.map(\.text)))
         return out
+    }
+
+    /// Settings that readings from before the list may have used: the current ones, every style and Custom.
+    private func likelySettings(_ project: Project) -> [(Delivery, Voice)] {
+        var deliveries = [project.delivery]
+        for delivery in NarrationStyle.allCases.map(\.settings.delivery) + [project.customDelivery?.delivery].compactMap({ $0 })
+        where !deliveries.contains(delivery) { deliveries.append(delivery) }
+        return voices.flatMap { voice in deliveries.map { ($0, voice) } }
+    }
+
+    private func settings(_ delivery: Delivery) -> [String: Any] {
+        ["temperature": delivery.temperature, "top_p": delivery.topP,
+         "top_k": Int(delivery.topK), "repetition_penalty": delivery.repetition]
     }
 
     /// Refreshes the passage list of every chapter whose text, voice or settings changed.
     func planCurrent(force: Bool = false, containing text: String? = nil) {
         guard ready, let project = projects.first(where: { $0.id == currentID }) else { return }
         for chapter in project.chapters {
+            // Row indices refer to the planned text. Hide old rows as soon as the text changes.
+            if passageText[chapter.id] != chapter.text { passages[chapter.id] = nil }
             var hasher = Hasher()
             hasher.combine(chapter)
             hasher.combine(project.language)
             hasher.combine(project.ends(chapter))
             hasher.combine(project.delivery)
             hasher.combine(project.takes)
+            hasher.combine(project.pins)
             hasher.combine(voice(project.voiceID))
             for rule in chapter.assignments ?? [] { hasher.combine(voice(rule.voiceID)) }
             let key = hasher.finalize()
@@ -2569,22 +2968,39 @@ final class Store: ObservableObject {
         planTasks[id] = Task {
             if delay { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
-            let body = request(project).merging(chapterBody(chapter, in: project)) { _, value in value }
+            var body = request(project).merging(chapterBody(chapter, in: project)) { _, value in value }
+            let prefix = project.readingKey("")
+            body["readings"] = (project.pins ?? [:]).reduce(into: [String: [String: String]]()) { out, pin in
+                if pin.key.hasPrefix(prefix) { out[String(pin.key.dropFirst(prefix.count))] = ["pin": pin.value] }
+            }
+            // Once per chapter and launch, look for readings made before the project listed them.
+            let searched = "\(project.language)|\(id)"
+            let search = searchedChapters.contains(searched) ? [] : likelySettings(project)
+            body["search"] = search.map { delivery, voice in
+                ["settings": settings(delivery), "voice": ["audio": audio(of: voice).path, "text": voice.text]] as [String: Any]
+            }
             engine.send("plan", body) { event in
                 guard self.planNumber[id] == number else { return }
                 if event.name == "error" { self.problem = event.message; return }
                 if let rules = event.data["assignments"] as? [[String: Any]],
                    let i = self.projects.firstIndex(where: { $0.id == project.id }),
                    let j = self.projects[i].editions[project.language]?.firstIndex(of: chapter) {
-                    self.projects[i].editions[project.language]?[j].applyAssignments(
-                        rules, review: event.data["review"] as? [[String: Any]] ?? [])
+                    self.projects[i].applyAssignments(
+                        rules, review: event.data["review"] as? [[String: Any]] ?? [],
+                        toChapter: j, language: project.language)
                 }
+                self.searchedChapters.insert(searched)
                 let items = event.data["passages"] as? [[String: Any]] ?? []
-                self.passages[id] = items.enumerated().map { i, item in
-                    Passage(gap: item["gap"] as? Double ?? 0, id: i, text: item["text"] as? String ?? "",
-                            occurrence: item["occurrence"] as? Int ?? 0,
-                            file: item["file"] as? String, seconds: item["seconds"] as? Double)
-                }
+                guard let i = self.projects.firstIndex(where: { $0.id == project.id }) else { return }
+                var next = self.projects[i]
+                // The project may have switched language since.
+                let shown = next.language
+                next.language = project.language
+                guard let latest = next.chapters.first(where: { $0.id == id }), latest.text == chapter.text else { return }
+                self.passages[id] = readPlan(items, for: latest, in: &next, search: search.map { ($0, $1.id) }, cache: self.cache)
+                self.passageText[id] = chapter.text
+                next.language = shown
+                if next != self.projects[i] { self.projects[i] = next }
             }
         }
     }
@@ -2603,10 +3019,11 @@ final class Store: ObservableObject {
     }
 
     private func start(_ project: Project, _ body: [String: Any], title: String, total: Int,
-                       undo: (() -> Void)? = nil, then: (() -> Void)? = nil) {
+                       undo: (() -> Void)? = nil, finish: (() -> Void)? = nil, then: (() -> Void)? = nil) {
         guard job == nil else { return }
         guard voice(project.voiceID) != nil else {
             undo?()
+            finish?()
             problem = "Choose a voice sample first, or record one."
             return
         }
@@ -2632,6 +3049,7 @@ final class Store: ObservableObject {
                 self.activity = nil
                 self.job = nil
                 if event.name != "done" { undo?() }
+                finish?()
                 if event.name == "error" { self.problem = event.message }
                 self.planCurrent(force: true)
                 if event.name == "done" { then?() }
@@ -2662,8 +3080,7 @@ final class Store: ObservableObject {
         var project = current
         project.chapters[project.index].assign(voiceID, to: passage)
         player.stop()
-        passages[project.chapter.id]?[passage.id].file = nil
-        passages[project.chapter.id]?[passage.id].seconds = nil
+        passages[project.chapter.id]?[passage.id].current = false
         current = project
     }
 
@@ -2697,48 +3114,44 @@ final class Store: ObservableObject {
         engine.cancel()
     }
 
-    func selectTake(_ take: Int, for passage: Passage) {
+    /// Uses a saved reading for this passage. The project's settings stay as they are.
+    func select(_ reading: Reading, for passage: Passage) {
         var project = current
-        if let i = project.chapter.assignments?.firstIndex(where: {
-            $0.text == passage.text && $0.occurrence == passage.occurrence
-        }) {
-            project.chapters[project.index].assignments?[i].take = take
-        } else {
-            project.takes[passage.text] = take
-        }
+        project.select(reading, for: passage)
         current = project
+        // A pick may change only the history, which the plan key leaves out.
+        planCurrent(containing: passage.text)
     }
 
+    /// Reads a passage again with the current settings. Every earlier reading is kept.
     func retake(_ passage: Passage) {
         guard job == nil else { return }
         var project = current
-        let text = passage.text
-        let oldChapter = project.chapter
-        let (oldTake, oldCount) = (project.takes[text], project.takeCount[text])
-        let next = oldCount ?? 1
-        if let i = oldChapter.assignments?.firstIndex(where: {
-            $0.text == text && $0.occurrence == passage.occurrence
-        }), var rule = oldChapter.assignments?[i] {
-            rule.take = rule.count
-            rule.count += 1
-            project.chapters[project.index].assignments?[i] = rule
-        } else {
-            project.takes[text] = next
-            project.takeCount[text] = next + 1
-        }
+        let text = passage.text, before = project, old = project.chapter
+        project.startTake(of: passage)
+        let started = project.chapter.assignment(for: passage)
         current = project
         var body = body(project, .chapter)
         body["onlyIndex"] = passage.id
         let id = project.id
         start(project, body, title: "New take", total: 1, undo: { [weak self] in
             guard let self, let i = self.projects.firstIndex(where: { $0.id == id }) else { return }
-            if oldChapter.assignment(for: passage) != nil {
-                guard let j = self.projects[i].editions[project.language]?.firstIndex(where: { $0.id == oldChapter.id }) else { return }
-                self.projects[i].editions[project.language]?[j].assignments = oldChapter.assignments
+            if let previous = old.assignment(for: passage), let started {
+                guard let j = self.projects[i].editions[project.language]?.firstIndex(where: { $0.id == old.id }) else { return }
+                self.projects[i].editions[project.language]?[j].undoTake(from: started, to: previous)
                 return
             }
-            self.projects[i].takes[text] = oldTake
-            self.projects[i].takeCount[text] = oldCount
+            self.projects[i].takes[text] = before.takes[text]
+            self.projects[i].takeCount[text] = before.takeCount[text]
+            let key = before.readingKey(text)
+            var pins = self.projects[i].pins ?? [:]
+            pins[key] = before.pins?[key]
+            self.projects[i].pins = pins.isEmpty ? nil : pins
+        }, finish: { [weak self] in
+            guard let self, let token = started?.retakeID,
+                  let i = self.projects.firstIndex(where: { $0.id == id }),
+                  let j = self.projects[i].editions[project.language]?.firstIndex(where: { $0.id == old.id }) else { return }
+            self.projects[i].editions[project.language]?[j].finishTake(token)
         })
     }
 
@@ -2769,13 +3182,15 @@ final class Store: ObservableObject {
     private func audioInputs(_ project: Project, _ scope: Scope) -> NSDictionary {
         var out = request(project)
         out["defaultVoiceID"] = project.voiceID?.uuidString
+        out["pins"] = project.pins ?? [:]
         var voiceIDs = [project.voiceID]
         out["chapters"] = (scope == .chapter ? [project.chapter] : project.chapters).map { chapter -> [String: Any] in
             let rules = (chapter.assignments ?? []).sorted { ($0.text, $0.occurrence) < ($1.text, $1.occurrence) }
             voiceIDs += rules.map { rule -> UUID? in rule.voiceID }
             return ["id": chapter.id.uuidString, "text": chapter.text, "ending": project.ends(chapter),
                     "rules": rules.map { rule -> [Any] in
-                        [rule.text, rule.occurrence, rule.take, voice(rule.voiceID)?.text ?? "", rule.voiceID.uuidString]
+                        [rule.text, rule.occurrence, rule.take, voice(rule.voiceID)?.text ?? "", rule.voiceID.uuidString,
+                         rule.pin ?? ""]
                     }]
         }
         // A trimmed or replaced recording can keep its file name.
@@ -2860,6 +3275,11 @@ final class Store: ObservableObject {
         let file = "\(title) \(project.language.uppercased())"
         panel.nameFieldStringValue = file.replacingOccurrences(of: "[/:]", with: "-", options: .regularExpression) + "." + type
         panel.allowedContentTypes = [type == "mp3" ? .mp3 : .wav]
+        let older = (passage.map { [$0] } ?? passages(scope)).filter(\.outdated).count
+        if older > 0 {
+            panel.message = older == 1 ? "1 passage uses a take from earlier settings."
+                : "\(older) passages use takes from earlier settings."
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         export(project, request, title: title, to: url) {
             NSWorkspace.shared.activateFileViewerSelecting([$0])

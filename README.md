@@ -37,7 +37,7 @@ See the [changelog](CHANGELOG.md) and [open issues](https://github.com/ed-ke-st/
 | Build | Apple command line tools | Apple command line tools, native Node 24 and npm |
 | Scripts | English, Russian, German, French, Spanish, Italian, Portuguese | English and Russian |
 | Delivery | Style presets, pace, pause multiplier, final pause, sampling controls | Pace, paragraph pause in seconds, take number |
-| Retakes | Audition a single passage and keep earlier versions | Preview selected text or render a fresh take |
+| Retakes | Audition a single passage and switch between every earlier version | Preview selected text or render a fresh take |
 | Files | WAV or MP3 with optional author and cover art | WAV and MP3, with separate WAVs for a multichapter job |
 
 Both use the same model and Python runtime. They keep separate libraries of projects, references and takes. Switching language opens another edition of a script. Supply the translation yourself.
@@ -75,7 +75,9 @@ In Narrator, open **Marker guide** for examples and a copyable prompt. Insert `[
 
 To use several voices, add a sample and transcript for each speaker. Set the project’s **Default voice**, then open **Passages** in Narrator or **Passage voices** in Studio. Choose a voice for each line that needs a different speaker. Choose **Default** to follow the project voice again.
 
-Repeated lines can have different speakers. After an edit, check the resulting voice choices. Narrator flags passages where more than one speaker could match.
+Repeated lines can have different speakers. Separate repeated paragraphs with blank lines so Narrator can keep each copy in its own passage. After an edit, check the resulting voice choices. Narrator flags passages where more than one speaker could match.
+
+Older projects may have a single reading for several short paragraphs. Narrator keeps that grouping when splitting it would lose a voice assignment. If a combined reading splits into separate passages, you may need to generate them again.
 
 Listen through for mispronunciations and missed or repeated words. Only reproduce voices you have permission to use. Tell listeners when the narration is synthetic.
 
