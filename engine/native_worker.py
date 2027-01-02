@@ -39,18 +39,28 @@ class Script:
         return self.text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def split(text, ending):
+def split(text, ending, rules=()):
     if not n.spoken(text):
         return []
-    atoms = n.chapter(Script(text), ending)
+    atoms = n.chapter(Script(text), ending, separate_repeats=True)
+    # Older projects may have a voice attached to a combined passage.
+    # Keep that layout when splitting would orphan the saved assignment.
+    if rules:
+        texts = {line for line, _ in atoms}
+        missing = {rule["text"] for rule in rules if rule["text"] not in texts}
+        if missing:
+            legacy = n.chapter(Script(text), ending)
+            if any(line in missing for line, _ in legacy):
+                atoms = legacy
     return [(s, .25 if i == 0 else gap) for i, (s, gap) in enumerate(atoms)]
 
 
 def chapter_assignments(chapter, part):
     rules = chapter.get("assignments", [])
     if rules and "previousText" in chapter:
-        before = split(chapter["previousText"], chapter.get("ending", True))
-        return n.rebase_assignments(before, part, rules)
+        before = split(chapter["previousText"], chapter.get("ending", True), chapter.get("assignments", []))
+        return n.rebase_assignments(before, part, rules, chapter.get("review") or [], before_text=chapter["previousText"],
+                                    after_text=chapter["text"], kept=chapter.get("kept"))
     return rules
 
 
@@ -73,7 +83,7 @@ def passages_of(req):
     out = []
     readings = {} if "preview" in req else req.get("readings") or {}
     for chapter in req.get("chapters") or [req]:
-        part = split(chapter["text"], chapter.get("ending", True))
+        part = split(chapter["text"], chapter.get("ending", True), chapter.get("assignments", []))
         if part and out:
             part[0] = (part[0][0], 1.3)
         for text, gap, occurrence, assignment in n.assigned_passages(
@@ -222,10 +232,11 @@ def op_plan(req):
         out.append(item)
     result = dict(passages=out)
     if "previousText" in req:
-        part = split(req["text"], req.get("ending", True))
-        before = split(req["previousText"], req.get("ending", True))
+        part = split(req["text"], req.get("ending", True), req.get("assignments", []))
+        before = split(req["previousText"], req.get("ending", True), req.get("assignments", []))
         result["assignments"], result["review"] = n.rebase_voices(
-            before, part, req.get("assignments", []), req.get("review", []))
+            before, part, req.get("assignments", []), req.get("review", []),
+            before_text=req["previousText"], after_text=req["text"], kept=req.get("kept"))
     return result
 
 
@@ -278,7 +289,12 @@ def op_generate(req):
                                 "Try another take, or reword it.") from exc
                         if cancelled.is_set():
                             raise Cancelled
+                if cancelled.is_set():
+                    raise Cancelled
                 n.write_wav(path, [x])
+                if cancelled.is_set():
+                    path.unlink(missing_ok=True)
+                    raise Cancelled
                 seconds = len(x) / n.RATE
             send("passage", id=req["id"], index=i, text=text, file=str(path), seconds=seconds)
     return {}

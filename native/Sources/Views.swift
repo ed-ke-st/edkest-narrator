@@ -384,6 +384,33 @@ struct Sidebar: View {
 
 // MARK: Text and passages
 
+/// Edits reported by the narration editor's text storage, waiting for its binding.
+/// A reference type, so recording one doesn't update the view in the middle of an edit.
+@MainActor
+final class EditLog {
+    private var changes: [TextChange] = []
+    private var dropped = false
+
+    func record(_ storage: NSTextStorage) {
+        // Field editors and sheets hold other text.
+        guard storage.editedMask.contains(.editedCharacters),
+              let view = NSApp.keyWindow?.firstResponder as? NSTextView, !view.isFieldEditor,
+              view.window?.sheetParent == nil, view.textStorage === storage else { return }
+        let range = storage.editedRange
+        // A dropped edit breaks the chain, so no spans are claimed.
+        if changes.count == 64 { changes = []; dropped = true }
+        guard !dropped else { return }
+        changes.append(TextChange(location: range.location, removed: range.length - storage.changeInLength,
+                                  inserted: range.length, result: storage.string,
+                                  restoring: view.undoManager.map { $0.isUndoing || $0.isRedoing } ?? false))
+    }
+
+    func take() -> [TextChange] {
+        defer { changes = []; dropped = false }
+        return dropped ? [] : changes
+    }
+}
+
 struct EditorView: View {
     @EnvironmentObject var store: Store
     @AppStorage("tab") private var tab = 0
@@ -391,14 +418,16 @@ struct EditorView: View {
     @State private var marker: NSRange?
     @State private var showGuide = false
     @State private var copyStatus = ""
+    @State private var edits = EditLog()
     private let pauses = ["0.25", "0.5", "1"]
 
     private var text: Binding<String> {
         let id = store.current.chapter.id
         return Binding(get: { store.current.chapters.first { $0.id == id }?.text ?? "" }, set: { new in
+            let changes = edits.take()
             var project = store.current
             guard let i = project.chapters.firstIndex(where: { $0.id == id }) else { return }
-            project.chapters[i].edit(new)
+            project.chapters[i].edit(new, changes: changes)
             store.current = project
         })
     }
@@ -432,6 +461,10 @@ struct EditorView: View {
             .padding(.horizontal, 38).padding(.vertical, 16)
         }
         .background(Color.paper)
+        // Posted during the edit, before the binding receives the new text.
+        .onReceive(NotificationCenter.default.publisher(for: NSTextStorage.willProcessEditingNotification)) { note in
+            if let storage = note.object as? NSTextStorage, editorView?.textStorage === storage { edits.record(storage) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
             guard let view = note.object as? NSTextView, view.string == store.current.chapter.text else { return }
             editorView = view
@@ -451,6 +484,7 @@ struct EditorView: View {
     }
 
     private func clearSelection() {
+        _ = edits.take()
         store.selected = ""
         editorView = nil
         marker = nil

@@ -50,9 +50,9 @@ def marked_paragraphs(text):
         if parts:
             yield parts
 
-def rebase_assignments(before, after, assignments):
+def rebase_assignments(before, after, assignments, review=(), *, before_text=None, after_text=None, kept=None):
     """Keep the speaker on a rewritten line and follow unchanged lines past insertions."""
-    return rebase_voices(before, after, assignments)[0]
+    return rebase_voices(before, after, assignments, review, before_text=before_text, after_text=after_text, kept=kept)[0]
 
 def align_lines(old, new):
     """Pair identical lines in order. Also report every pairing that would fit equally well."""
@@ -117,7 +117,84 @@ def align_lines(old, new):
             i += 1
     return pairs, options
 
-def rebase_voices(before, after, assignments, review=()):
+def _passage_ranges(raw, atoms):
+    """Map spoken passage characters to raw offsets; reject any uncertain mapping."""
+    markers = iter(PAUSE.finditer(raw))
+    marker = next(markers, None)
+    chars, offsets = [], []
+    i = 0
+    while i < len(raw):
+        if marker is not None and i == marker.start():
+            i = marker.end()
+            marker = next(markers, None)
+            continue
+        if not raw[i].isspace():
+            chars.append(raw[i])
+            offsets.append(i)
+        i += 1
+    spoken = ["".join(c for c in text if not c.isspace()) for text, _ in atoms]
+    if "".join(chars) != "".join(spoken) or any(not part for part in spoken):
+        return None
+    ranges, cursor = [], 0
+    for part in spoken:
+        end = cursor + len(part)
+        ranges.append((offsets[cursor], offsets[end - 1] + 1))
+        cursor = end
+    return ranges
+
+
+def _align_kept(before, after, before_text, after_text, kept, assignments, review):
+    """Use validated untouched raw spans as anchors, or return None for ordinary matching."""
+    if not isinstance(before_text, str) or not isinstance(after_text, str) or not isinstance(kept, list) or len(kept) > 256:
+        return None
+    old_ranges, new_ranges = _passage_ranges(before_text, before), _passage_ranges(after_text, after)
+    if old_ranges is None or new_ranges is None:
+        return None
+    old_end = new_end = 0
+    for span in kept:
+        if not isinstance(span, list) or len(span) != 3 or any(type(v) is not int for v in span):
+            return None
+        old, new, size = span
+        if size <= 0 or old < old_end or new < new_end or old + size > len(before_text) or new + size > len(after_text):
+            return None
+        if before_text[old:old + size] != after_text[new:new + size]:
+            return None
+        old_end, new_end = old + size, new + size
+    by_range = {bounds: j for j, bounds in enumerate(new_ranges)}
+    anchors = {}
+    for i, (start, end) in enumerate(old_ranges):
+        for old, new, size in kept:
+            if old <= start and end <= old + size:
+                target = (new + start - old, new + end - old)
+                j = by_range.get(target)
+                if j is not None and before[i][0] == after[j][0]:
+                    anchors[j] = i
+                break
+    if len(set(anchors.values())) != len(anchors):
+        return None
+    old_keys = [(t, occurrence) for t, _, occurrence, _ in assigned_passages(before, [])]
+    protected = {(r.get("text"), r.get("occurrence")) for r in assignments} | {
+        (r.get("text"), r.get("occurrence")) for r in review}
+    old_count, new_count = Counter(t for t, _ in before), Counter(t for t, _ in after)
+    for i, (text, occurrence) in enumerate(old_keys):
+        if (text, occurrence) in protected and (old_count[text] > 1 or new_count[text] > 1) and i not in anchors.values():
+            return None
+    pairs, options = {}, {}
+    old_start = new_start = 0
+    for j, i in sorted(anchors.items()) + [(len(after), len(before))]:
+        if i < old_start or j < new_start:
+            return None
+        sub_pairs, sub_options = align_lines([t for t, _ in before[old_start:i]], [t for t, _ in after[new_start:j]])
+        pairs.update((new_start + k, old_start + v) for k, v in sub_pairs.items())
+        options.update((new_start + k, {None if v is None else old_start + v for v in values})
+                       for k, values in sub_options.items())
+        if j < len(after):
+            pairs[j], options[j] = i, {i}
+        old_start, new_start = i + 1, j + 1
+    return pairs, options
+
+
+def rebase_voices(before, after, assignments, review=(), *, before_text=None, after_text=None, kept=None):
     """Carry speakers through an edit. Returns the rules and the passages whose speaker is a guess.
 
     A line keeps its speaker when it is unchanged, moved, rewritten one for one or split.
@@ -141,7 +218,8 @@ def rebase_voices(before, after, assignments, review=()):
         return any(v != voices[0] for v in voices[1:])
 
     a, b = [text for text, _ in old], [text for text, _ in new]
-    source, options = align_lines(a, b)
+    anchored = _align_kept(before, after, before_text, after_text, kept, assignments, review)
+    source, options = anchored if anchored is not None else align_lines(a, b)
     old_count, new_count = Counter(a), Counter(b)
     unique = {text for text in old_count if old_count[text] == 1 and new_count[text] == 1}
     unsure = {j for j, found in options.items() if b[j] not in unique and differ(list(found))}
@@ -283,11 +361,16 @@ def split_text(t, limit=280):
         t=t[cut+1:]
     return bits+[t]
 
-def chapter(path, last=False):
+def chapter(path, last=False, *, separate_repeats=False):
     text = path.read_text(encoding="utf-8-sig")
     paras = list(marked_paragraphs(text))
     if not paras:
         raise ValueError(f"Empty chapter {path}")
+    # Native voice assignments address repeated passages by occurrence.
+    # Do not absorb either side of a repeated paragraph into a neighbour.
+    counts = Counter(tuple(part for part, _ in para) for para in paras) if separate_repeats else {}
+    repeated = {i for i, para in enumerate(paras)
+                if counts.get(tuple(part for part, _ in para), 0) > 1}
     # Separate the opening title and byline, and let the last punch line breathe.
     atoms=[]
     for i,p in enumerate(paras):
@@ -298,7 +381,8 @@ def chapter(path, last=False):
                 if last and i == len(paras)-1 and not j: gap = 1.15
                 if cue is not None and not j:
                     gap = cue
-                if atoms and gap == .42 and len(atoms[-1][0]) < 78 and len(s)+len(atoms[-1][0]) < 240:
+                if (atoms and gap == .42 and i not in repeated and i-1 not in repeated
+                        and len(atoms[-1][0]) < 78 and len(s)+len(atoms[-1][0]) < 240):
                     old, pause = atoms.pop()
                     atoms.append((old+" "+s, pause))
                 else:

@@ -16,6 +16,10 @@ Cache file names are hashes, so the project records the voice, settings and take
 
 After an edit, Native can send the previous chapter as `previousText` alongside the original assignments. The plan returns updated assignments. Studio accepts a parallel `previousTexts` array with one previous chapter or null per chapter. Both workers match unchanged and moved passages and carry the speaker forward on one-to-one replacements and splits.
 
+Native may also send `kept`, an array of `[oldStart, newStart, length]` spans in Unicode code points describing text the editor observed surviving unchanged between `previousText` and `text`. Validated spans can distinguish an insertion before one repeated passage from an insertion after it. The same chapter fields apply to planning, generation, preview and export. Missing, invalid or insufficient spans use the existing conservative matching and review warnings. A client must only send spans from trustworthy edit events; matching strings alone cannot identify which identical passage was inserted.
+
+Native planning keeps repeated blank-line paragraphs separate from adjacent short paragraphs. Existing voice assignments on a combined passage retain the older layout when splitting it would remove that assignment. Other previously combined readings can need generation for the new, separate text. Studio and CLI grouping are unchanged.
+
 A repeated or merged line can leave more than one possible speaker. The native plan then keeps the likeliest one and lists those passages in `review` as `text` and `occurrence` pairs. Native saves the list with the chapter and sends it back as `review` on later edits, so a flag follows its line until the user picks or keeps a voice. Studio uses the same matching and does not show the list yet.
 
 ## Singing and melody

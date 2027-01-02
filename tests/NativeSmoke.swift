@@ -75,6 +75,65 @@ struct NativeSmoke {
         precondition(!unsure.needsReview(guess) && unsure.review?.count == 1)
         unsure.assign(voice, to: Passage(id: 0, text: "Yes.", occurrence: 0))
         precondition(unsure.review == nil && unsure.assignments?.count == 1)
+        // Kept spans come from reported edits, so identical final texts stay distinct.
+        func change(_ location: Int, _ removed: Int, _ inserted: Int, _ result: String,
+                    restoring: Bool = false) -> TextChange {
+            TextChange(location: location, removed: removed, inserted: inserted, result: result, restoring: restoring)
+        }
+        let spanChapter = Chapter(text: "Yes.\n\nEnd.",
+                             assignments: [VoiceAssignment(text: "Yes.", occurrence: 0, voiceID: voice)],
+                             review: [PassageKey(text: "Yes.", occurrence: 0)])
+        let doubled = "Yes.\n\nYes.\n\nEnd."
+        var above = spanChapter, below = spanChapter
+        above.edit(doubled, changes: [change(0, 0, 6, doubled)])
+        below.edit(doubled, changes: [change(4, 0, 6, doubled)])
+        precondition(above.text == below.text && above.previousText == spanChapter.text)
+        precondition(above.provenKept == [[0, 6, 10]] && below.provenKept == [[0, 0, 4], [4, 10, 6]])
+        precondition(above.review == spanChapter.review && above.assignments == spanChapter.assignments)
+        // Later edits accumulate against the same starting text, and survive saving.
+        above = try JSONDecoder().decode(Chapter.self, from: JSONEncoder().encode(above))
+        above.edit(doubled + "!", changes: [change(16, 0, 1, doubled + "!")])
+        above.edit(doubled + "!", changes: [])
+        precondition(above.provenKept == [[0, 6, 10]])
+        above.edit("Yes.\n\nEnd.!", changes: [change(0, 6, 0, "Yes.\n\nEnd.!")])
+        precondition(above.provenKept == [[0, 0, 10]])
+        // Retyped or restored text isn't proven to be the old text.
+        var removed = spanChapter
+        removed.edit("End.", changes: [change(0, 6, 0, "End.")])
+        precondition(removed.provenKept == [[6, 0, 4]])
+        var retyped = removed
+        retyped.edit(spanChapter.text, changes: [change(0, 0, 6, spanChapter.text)])
+        precondition(retyped.provenKept == [[6, 6, 4]])
+        removed.edit(spanChapter.text, changes: [change(0, 0, 6, spanChapter.text, restoring: true)])
+        precondition(removed.provenKept == [[6, 6, 4]])
+        // A missing or inconsistent report gives up, and later reports don't revive it.
+        for reports in [[], [change(0, 0, 5, doubled)], [change(-1, 0, 6, doubled)],
+                        [change(0, 0, 6, doubled + "?")]] {
+            var lost = spanChapter
+            lost.edit(doubled, changes: reports)
+            precondition(lost.previousText == spanChapter.text && lost.kept == nil)
+            lost.edit(doubled + "!", changes: [change(16, 0, 1, doubled + "!")])
+            precondition(lost.kept == nil && lost.review == spanChapter.review)
+        }
+        // Several reports before one update must chain from the saved text.
+        var composed = spanChapter
+        composed.edit("abYes.\n\nEnd.", changes: [change(0, 0, 1, "aYes.\n\nEnd."),
+                                                  change(1, 0, 1, "abYes.\n\nEnd.")])
+        precondition(composed.provenKept == [[0, 2, 10]])
+        composed.applyAssignments([])
+        precondition(composed.previousText == nil && composed.kept == nil)
+        // Offsets count code points, and a split surrogate pair is never kept.
+        var emoji = Chapter(text: "😀a", review: spanChapter.review)
+        emoji.edit("😀ba", changes: [change(2, 0, 1, "😀ba")])
+        precondition(emoji.provenKept == [[0, 0, 1], [1, 2, 1]])
+        var split = Chapter(text: "😀", review: spanChapter.review)
+        split.edit("😁", changes: [change(1, 1, 1, "😁")])
+        precondition(split.provenKept == [])
+        // An edit saved before spans existed stays unknown.
+        var earlierEdit = Chapter(text: "New.", previousText: "Old.", review: spanChapter.review)
+        earlierEdit = try JSONDecoder().decode(Chapter.self, from: JSONEncoder().encode(earlierEdit))
+        earlierEdit.edit("New!", changes: [change(3, 1, 1, "New!")])
+        precondition(earlierEdit.previousText == "Old." && earlierEdit.kept == nil)
         // Singing models and trimAudio helper
         precondition(midiName(60) == "C4" && midiName(40) == "E2" && midiName(81) == "A5")
         // A text field binding can be read after its region is removed.
@@ -412,6 +471,15 @@ struct NativeSmoke {
         // Picking an older one pins it without touching the settings. Picking a current one lets go.
         kept.pick(row.readings[0], for: row)
         precondition(kept.style == .calm && kept.pins?["en|Line."] == "old.wav")
+        // A project action must carry an unplanned chapter's saved pick too.
+        precondition(kept.readingChoices(for: [])["Line."]?["pin"] == "old.wav")
+        kept.pins?["en|Line | two."] = "other.wav"
+        kept.pins?["ru|Line."] = "russian.wav"
+        let pendingChoices = kept.readingChoices(for: [])
+        precondition(pendingChoices["Line | two."]?["pin"] == "other.wav")
+        precondition(pendingChoices.count == 2)
+        kept.pins?["en|Line | two."] = nil
+        kept.pins?["ru|Line."] = nil
         kept = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(kept))
         row = readPlan([planned("Line.", file: "old.wav", current: false, takes: [(0, "new.wav")])],
                        for: kept.chapter, in: &kept, cache: cache)[0]
@@ -428,6 +496,111 @@ struct NativeSmoke {
         precondition(rows[0].readings[2].voiceID == bob && rows[0].readings[2].settingsLabel == "Expressiveness 0.85")
         kept.pick(rows[1].readings[0], for: rows[1])
         precondition(kept.pins == nil && kept.chapter.assignment(for: repeated)?.pin == "old.wav")
+        // A discovered reading that is also a current take is listed once, and saved repeats are dropped.
+        for name in ["anna.wav", "one.wav", "two.wav", "three.wav"] { try Data().write(to: cache.appending(path: name)) }
+        func discovered(_ search: Int, _ file: String) -> [String: Any] {
+            ["search": search, "take": 0, "file": file, "seconds": 1.0]
+        }
+        var overlapping = Project(voiceID: anna)
+        let once = readPlan([planned("Dup.", file: "old.wav", takes: [(0, "old.wav")],
+                                     found: [discovered(0, "old.wav"), discovered(0, "old.wav")])],
+                            for: overlapping.chapter, in: &overlapping, search: [(Delivery(), anna)], cache: cache)[0]
+        precondition(once.readings.map(\.file) == ["old.wav"] && overlapping.readings?["en|Dup."]?.count == 1)
+        overlapping.readings?["en|Dup."] = [once.readings[0], once.readings[0]]
+        overlapping.record([], for: "Dup.")
+        precondition(overlapping.readings?["en|Dup."] == [once.readings[0]])
+        // Old readings in the passage's own voice win over those listed later.
+        var voiced = Project(editions: ["en": [Chapter(text: "Old.\n\nOld.")]], voiceID: anna)
+        voiced.chapters[0].assign(bob, to: Passage(id: 1, text: "Old.", occurrence: 1))
+        let earlier = [discovered(0, "anna.wav"), discovered(1, "bob.wav")]
+        let own = readPlan([planned("Old.", found: earlier), planned("Old.", 1, found: earlier)], for: voiced.chapter,
+                           in: &voiced, search: [(Delivery(), anna), (Delivery(), bob)], cache: cache)
+        precondition(own[0].file?.hasSuffix("anna.wav") == true && own[1].file?.hasSuffix("bob.wav") == true)
+        // Assigned repeats keep their own fallback across chapters and voice changes.
+        var echoes = Project(editions: ["en": [Chapter(text: "Echo.\n\nEcho."), Chapter(text: "Echo.")]], voiceID: anna)
+        let echo = Passage(id: 0, text: "Echo.", occurrence: 0), again = Passage(id: 1, text: "Echo.", occurrence: 1)
+        echoes.chapters[0].assign(bob, to: echo)
+        echoes.chapters[0].assign(bob, to: again)
+        echoes.chapters[1].assign(bob, to: echo)
+        func spoken(_ chapter: Int, _ items: [[String: Any]]) -> [String] {
+            readPlan(items, for: echoes.chapters[chapter], in: &echoes, cache: cache)
+                .map { URL(fileURLWithPath: $0.file ?? "none").lastPathComponent }
+        }
+        let unread = [planned("Echo."), planned("Echo.", 1)]
+        _ = spoken(0, [planned("Echo.", file: "one.wav", takes: [(0, "one.wav")]),
+                       planned("Echo.", 1, file: "two.wav", takes: [(1, "two.wav")])])
+        _ = spoken(1, [planned("Echo.", file: "three.wav", takes: [(2, "three.wav")])])
+        precondition(spoken(0, unread) == ["one.wav", "two.wav"] && spoken(1, [planned("Echo.")]) == ["three.wav"])
+        echoes.chapters[0].assign(anna, to: again)
+        precondition(spoken(0, unread) == ["one.wav", "two.wav"])
+        echoes.chapters[0].assign(bob, to: again)
+        precondition(spoken(0, unread) == ["one.wav", "two.wav"])
+        func last(_ occurrence: Int) -> String? {
+            echoes.fallback(for: "Echo.", occurrence: occurrence, in: echoes.chapters[0], voiceID: bob)
+        }
+        precondition(last(0) == "one.wav" && last(1) == "two.wav")
+        // A repeat inserted above moves each history with its passage.
+        let shifted = echoes.chapters[0].assignments!.enumerated().map { i, rule in
+            ["ruleIndex": i, "text": rule.text, "occurrence": rule.occurrence + 1] as [String: Any]
+        }
+        echoes.applyAssignments(shifted, toChapter: 0, language: "en")
+        precondition(last(1) == "one.wav" && last(2) == "two.wav")
+        // Selecting a reading replaces only that passage's fallback.
+        echoes.chapterID = echoes.chapters[0].id
+        let choice = echoes.readings!["en|Echo."]!.first { $0.file == "three.wav" }!
+        echoes.select(choice, for: Passage(id: 1, text: "Echo.", occurrence: 1))
+        precondition(last(1) == "three.wav" && last(2) == "two.wav")
+        // Cancelling a take restores only that unchanged rule, never the whole edited chapter.
+        let prior = VoiceAssignment(text: "Before.", occurrence: 0, voiceID: anna)
+        var started = prior
+        started.take = 1
+        started.count = 2
+        started.retakeID = UUID()
+        let untouched = VoiceAssignment(text: "Other.", occurrence: 0, voiceID: bob)
+        var cancellationChapter = Chapter(text: "After. Other.", assignments: [started, untouched])
+        cancellationChapter.undoTake(from: started, to: prior)
+        precondition(cancellationChapter.assignments == [prior, untouched])
+        let rebased = VoiceAssignment(text: "After.", occurrence: 0, voiceID: anna)
+        cancellationChapter.assignments = [rebased, untouched]
+        cancellationChapter.undoTake(from: started, to: prior)
+        precondition(cancellationChapter.assignments == [rebased, untouched])
+        // A cancelled take follows its assigned line when an identical line is inserted before it.
+        cancellationChapter.assignments = [started, untouched]
+        cancellationChapter.applyAssignments([
+            ["ruleIndex": 0, "text": "Before.", "occurrence": 1],
+            ["ruleIndex": 1, "text": "Other.", "occurrence": 0],
+        ])
+        cancellationChapter.undoTake(from: started, to: prior)
+        precondition(cancellationChapter.assignments?[0].occurrence == 1)
+        precondition(cancellationChapter.assignments?[0].take == 0 && cancellationChapter.assignments?[0].count == 1)
+        precondition(cancellationChapter.assignments?[0].retakeID == nil)
+        // Stop may arrive either side of the refreshed plan. The inserted
+        // default copy can get its own take without changing the saved pick.
+        for stopFirst in [true, false] {
+            var sample = Project()
+            let line = "Echo."
+            let oldPick = VoiceAssignment(text: line, occurrence: 1, voiceID: anna,
+                                          take: 1, count: 3, pin: "saved.wav")
+            sample.chapters[sample.index].assignments = [oldPick]
+            sample.startTake(of: Passage(id: 2, text: line, occurrence: 1))
+            let active = sample.chapter.assignments![0]
+            precondition(active.pin == nil && active.retakeID != nil)
+            var chapter = sample.chapter
+            if stopFirst { chapter.undoTake(from: active, to: oldPick) }
+            chapter.applyAssignments([["ruleIndex": 0, "text": line, "occurrence": 2]])
+            if !stopFirst { chapter.undoTake(from: active, to: oldPick) }
+            sample.chapters[sample.index] = chapter
+            let middle = Passage(id: 2, text: line, occurrence: 1)
+            sample.startTake(of: middle)
+            precondition(sample.chapter.assignment(for: middle) == nil)
+            precondition(sample.chapter.assignments == [
+                VoiceAssignment(text: line, occurrence: 2, voiceID: anna,
+                                take: 1, count: 3, pin: "saved.wav")
+            ])
+        }
+        cancellationChapter.assignments = [started, untouched]
+        cancellationChapter.finishTake(started.retakeID!)
+        precondition(cancellationChapter.assignments?[0].take == 1 && cancellationChapter.assignments?[0].retakeID == nil)
         var oldProject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Project())) as! [String: Any]
         for key in ["readings", "lastReading", "pins", "customDelivery"] { oldProject[key] = nil }
         let opened = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: oldProject))
