@@ -9,9 +9,9 @@
 - Choose the current chapter or entire project in either inspector layout. Preview a selection or the first passage, and use ⌘Return for the main action.
 - Keep singing clips in their saved order after reopening. Song JSON imports restore default and per-phrase singer profiles that exist in the library.
 - Keep narration shortcuts in Narration. Block deletion during active work and stop playback for deleted items.
-- Explain the three-minute limit and the need for a solo vocal when choosing a sung guide.
 - Limit suggested trims to the editor range. Undo tempo restores the previous BPM, offset and beat grid.
 - Preview a selected word with manual timing, volume and duration controls.
+- Explain the three-minute limit and the need for a solo vocal when choosing a sung guide.
 - Keep every reading of a passage after the style, expressiveness or voice changes. Older takes stay playable, show what made them and can be picked again. Update reads only the passages that use earlier settings.
 - Start from a narration style: Neutral, Calm storytelling, Clear instruction or Energetic announcement. Your own settings stay available under Custom.
 
