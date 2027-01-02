@@ -84,15 +84,15 @@ function wav(f,R){const v=new DataView(new ArrayBuffer(44+f.length*2)),w=(o,s)=>
  f.forEach((x,i)=>v.setInt16(44+i*2,x,true));return new Uint8Array(v.buffer)}
 const blob=(f,R)=>new Blob([wav(f,R)],{type:'audio/wav'}),render=(p,only)=>blob(pcm16(samples(p,only)),R);
 $('list').innerHTML=P.map((p,i)=>`<article id="p${i+1}"><h3${p.r?' lang="ru"':''}><b>${String(i+1).padStart(2,'0')}</b>${p.t} <span class="ok" lang="en"></span></h3>${p.r?`<p class="how">${p.r}<br>Meaning: ${p.m}</p>`:''}<p class="how">${p.h}</p><svg role="img"></svg><div class="acts"><button class="play" data-i="${i}">Play tune</button><button data-i="${i}" data-first="1">First note only</button><button class="rec" data-i="${i}" data-rec="1">Record</button><button data-i="${i}" data-mine="1" hidden>Listen back</button></div><p class="say" role="status"></p></article>`).join('');
-const svgs=[...document.querySelectorAll('#list svg')],au=new Audio();let cur=null,url,raf,live=null,opening=false,ac,takes={},dbase=null;
-function draw(){svgs.forEach((s,i)=>{const p=P[i],W=s.clientWidth,lo=Math.min(...p.n.map(o=>o.q)),hi=Math.max(...p.n.map(o=>o.q)),y=q=>hi===lo?66:112-(q-lo)/(hi-lo)*88;
+const svgs=[...document.querySelectorAll('#list svg')],au=new Audio();let cur=null,url,raf,live=null,opening=false,turn=0,ac,takes={},dbase=null;
+function draw(){svgs.forEach((s,i)=>{const p=P[i],W=s.clientWidth,lo=Math.min(...p.n.map(o=>o.q)),hi=Math.max(...p.n.map(o=>o.q)),y=q=>hi===lo?66-(q-lo)*14:112-(q-lo)/(hi-lo)*88;
  s.setAttribute('aria-label','Notes: '+p.n.map(o=>name(base()+o.q)).join(', '));
  // long phrases wrap onto a second row on narrow screens
  const two=W<560&&p.n.length>7,cut=two?p.n.find(o=>o.a>=p.len*.45).a:p.len,row=Math.max(cut,p.len-cut);s.style.height=two?'290px':'150px';
  p.at=b=>{const r=b>=cut;return[(b-(r?cut:0))/row*W,r?142:0]};p.y=q=>Math.max(4,Math.min(136,y(q)+6));
  s.innerHTML=p.n.map(o=>{const r=o.a>=cut,x=(o.a-(r?cut:0))/row*W,w=o.d/row*W-3,t=y(o.q)+(r?142:0);return`<rect class="n" x="${x}" y="${t}" width="${w}" height="12" rx="6"/><text x="${x+1}" y="${t-6}"${w<20?' style="font-size:13px;letter-spacing:-.4px"':''}>${o.w==='~'?'':o.w}</text>${w<20?'':`<text class="p" x="${x+1}" y="${t+26}">${name(base()+o.q)}</text>`}`}).join('')})}
 const label=b=>b.dataset.first?'First note only':b.dataset.mine?'Listen back':'Play tune';
-function stop(){if(live)cancel('Stopped. Nothing was kept from that try.');au.pause();cancelAnimationFrame(raf);if(cur){cur.textContent=label(cur);svgs[cur.dataset.i].querySelectorAll('.on').forEach(r=>r.classList.remove('on'))}cur=null}
+function stop(){turn++;if(live)cancel('Stopped. Nothing was kept from that try.');au.pause();cancelAnimationFrame(raf);if(cur){cur.textContent=label(cur);svgs[cur.dataset.i].querySelectorAll('.on').forEach(r=>r.classList.remove('on'))}cur=null}
 function tick(){if(!cur)return;if(!cur.dataset.first&&!cur.dataset.mine){const p=P[cur.dataset.i],b=au.currentTime*p.b/60-p.c;svgs[cur.dataset.i].querySelectorAll('rect').forEach((r,j)=>r.classList.toggle('on',b>=p.n[j].a&&b<p.n[j].a+p.n[j].d))}raf=requestAnimationFrame(tick)}
 au.onended=stop;
 $('list').onclick=e=>{const b=e.target.closest('button');if(!b)return;const same=b===cur||(live&&live.b===b);stop();if(same)return;if(b.dataset.rec)return record(+b.dataset.i,b);
@@ -113,9 +113,11 @@ const join=c=>{const o=new Float32Array(c.reduce((a,x)=>a+x.length,0));c.reduce(
 function tidy(l){l.node.onaudioprocess=null;l.node.disconnect();l.src.disconnect();l.out.disconnect();l.stream.getTracks().forEach(t=>t.stop());l.b.textContent='Record';l.b.classList.remove('live');l.g.remove();live=null}
 function cancel(msg){const l=live;tidy(l);say(l.i,msg)}
 async function record(i,b){
- if(opening)return;opening=true;let stream;say(i,'Opening the microphone…');
+ if(opening)return;opening=true;const mine=turn;let stream;say(i,'Opening the microphone…');
  try{ac=ac||new(self.AudioContext||self.webkitAudioContext)();await ac.resume();stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
  catch(e){say(i,e&&e.name==='NotFoundError'?'No microphone was found.':'No microphone access. Open this page in Safari or Chrome, allow the microphone and tap Record again.');return}finally{opening=false}
+ // another button, a key change or leaving the page replaces a request that was still waiting
+ if(mine!==turn||document.hidden){stream.getTracks().forEach(t=>t.stop());return say(i,'Stopped before recording began. Tap Record to try again.')}
  const p=P[i],k=60/p.b,rate=ac.sampleRate,node=ac.createScriptProcessor(4096,1,1),src=ac.createMediaStreamSource(stream),mute=ac.createGain(),out=ac.createGain(),chunks=[];
  const g=document.createElementNS('http://www.w3.org/2000/svg','g');
  const l=live={i,b,node,src,out,stream,g,from:0};mute.gain.value=0;out.connect(ac.destination);
