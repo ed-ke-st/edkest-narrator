@@ -1079,6 +1079,9 @@ struct HumDraft {
         for (i, note) in notes.enumerated() {
             let start = song.seconds(at: note.beat)
             let end = song.seconds(at: note.beat + note.beats)
+            if !noteStartsAtOrAfterBacking(note, song: song) {
+                return "Move note \(i+1) so it starts at or after the backing."
+            }
             if !(40...81).contains(note.midi) || !(0.09999...12.00001).contains(end - start)
                 || (limit > 0 && song.offset + end > limit + 0.00001) {
                 return "Check note \(i+1). Keep it within the backing, E2–A5 and 0.1–12 seconds."
@@ -1139,7 +1142,9 @@ struct HumDraft {
     var availableCues: [SongNote] {
         guard let target, let phrase = song.phrases.first(where: { $0.id == target }) else { return [] }
         return phrase.notes.filter { cue in
-            !notes.contains { $0.beat < cue.beat + cue.beats - 1e-9 && cue.beat < $0.beat + $0.beats - 1e-9 }
+            guard cue.beat.isFinite, cue.beats.isFinite, cue.beats > 0,
+                  (cue.beat + cue.beats).isFinite else { return false }
+            return !notes.contains { $0.beat < cue.beat + cue.beats - 1e-9 && cue.beat < $0.beat + $0.beats - 1e-9 }
         }
     }
 
@@ -1148,6 +1153,29 @@ struct HumDraft {
         let note = SongNote(beat: cue.beat, beats: cue.beats, midi: cue.midi)
         notes.insert(note, at: notes.firstIndex { $0.beat > cue.beat } ?? notes.endIndex)
     }
+}
+
+/// Keeps a held final detection inside the trimmed backing while preserving its onset.
+func clampHummedNotesToBacking(_ notes: [SongNote], song: SongProject) -> [SongNote] {
+    let limit = (song.backingEnd ?? song.backingDuration) - song.backingStart
+    let playableEnd = limit - song.offset
+    guard limit.isFinite, limit > 0, playableEnd.isFinite else { return notes }
+    let endBeat = song.beat(at: playableEnd)
+    guard endBeat.isFinite else { return notes }
+    return notes.map { note in
+        guard note.beat.isFinite, note.beats.isFinite, note.beats > 0,
+              song.seconds(at: note.beat) < playableEnd,
+              song.seconds(at: note.beat + note.beats) > playableEnd,
+              endBeat > note.beat else { return note }
+        var clipped = note
+        clipped.beats = endBeat - note.beat
+        return clipped
+    }
+}
+
+func noteStartsAtOrAfterBacking(_ note: SongNote, song: SongProject) -> Bool {
+    let start = song.seconds(at: note.beat)
+    return start.isFinite && (song.offset + start).isFinite && song.offset + start >= -0.00001
 }
 
 enum HumLineError: Error, Equatable {
@@ -2170,7 +2198,8 @@ final class Store: ObservableObject {
                 return
             }
             let draft = HumDraft(song: song, target: targetPhraseID, request: request,
-                                 tuning: (event.data["tuningCents"] as? NSNumber)?.intValue, notes: notes)
+                                 tuning: (event.data["tuningCents"] as? NSNumber)?.intValue,
+                                 notes: clampHummedNotesToBacking(notes, song: song))
             if let review { review(draft, nil) }
             else { _ = self.confirmMelody(draft, hummed: recorded != nil) }
         }
@@ -2180,6 +2209,10 @@ final class Store: ObservableObject {
         let current = draft.song, targetPhraseID = draft.target, notes = draft.notes, request = draft.request
         guard melodyRequest == request, currentSong == current else {
             problem = "The song or take changed. Record again."
+            return false
+        }
+        guard notes.allSatisfy({ noteStartsAtOrAfterBacking($0, song: current) }) else {
+            problem = "Move every note so it starts at or after the backing."
             return false
         }
         var updated = current
