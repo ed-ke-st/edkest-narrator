@@ -5,7 +5,317 @@ import SwiftUI
 // touching the user's library, launching SwiftUI or requesting the microphone.
 @main
 struct NativeSmoke {
+    static func checkMelodyUndo() {
+        var before = SongProject()
+        before.phrases = [SongPhrase(voiceClipID: UUID(), lyrics: "old", notes: [SongNote(lyric: "old", userEdited: true)])]
+        before.fittedLyrics = "old"
+        before.lastNoteSources = ["clip"]
+        var accepted = before
+        accepted.phrases = [SongPhrase(notes: [SongNote(midi: 67)])]
+        accepted.fittedLyrics = nil
+        accepted.lastNoteSources = nil
+        accepted.hummedLines = true
+        let undo = MelodyUndo(before: before, accepted: accepted)
+        precondition(undo.restoration(for: accepted) == before)
+        precondition(undo.restoration(for: before) == nil)
+        // Whole-song restoration must never overwrite a later non-melody edit.
+        let mutations: [(inout SongProject) -> Void] = [
+            { $0.title += " revised" }, { $0.bpm += 1 }, { $0.offset += 0.1 },
+            { $0.beatGrid = [0, 0.6, 1.3] }, { $0.backingStart += 0.2 },
+            { $0.defaultClipID = UUID() }, { $0.fittedLyrics = "updated" },
+            { $0.lastNoteSources = ["new"] }, { $0.hummedLines = false },
+            { $0.phrases[0].voiceClipID = UUID() }, { $0.phrases[0].lyrics = "edited" },
+            { $0.phrases[0].id = UUID() }, { $0.phrases[0].notes[0].id = UUID() },
+            { $0.phrases[0].notes[0].beat += 0.25 }, { $0.phrases[0].notes[0].beats += 0.25 },
+            { $0.phrases[0].notes[0].midi += 1 }, { $0.phrases[0].notes[0].lyric = "new" },
+            { $0.phrases[0].notes[0].userEdited = true }, { $0.phrases.removeAll() }
+        ]
+        for mutate in mutations {
+            var edited = accepted
+            mutate(&edited)
+            precondition(undo.restoration(for: edited) == nil)
+        }
+        precondition(MelodyUndo(before: accepted, accepted: accepted).restoration(for: accepted) == nil)
+        var other = accepted
+        other.id = UUID()
+        precondition(undo.restoration(for: other) == nil)
+        precondition(MelodyUndo(before: other, accepted: accepted).restoration(for: accepted) == nil)
+    }
+
+    static func checkSnap() {
+        let names = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"]
+        for (root, name) in names.enumerated() {
+            for mode in ["major", "minor"] {
+                let allowed = mode == "major" ? [0,2,4,5,7,9,11] : [0,2,3,5,7,8,10,11]
+                for pitch in 40...81 {
+                    let result = snappedPitch(pitch, key: name + " " + mode)!
+                    precondition((40...81).contains(result) && abs(pitch - result) <= 1)
+                    precondition(allowed.contains((result - root) % 12))
+                    if allowed.contains((pitch - root) % 12) { precondition(result == pitch) }
+                }
+            }
+        }
+        precondition(snappedPitch(39, key: "C major") == nil && snappedPitch(60, key: "unknown") == nil)
+        let song = SongProject(bpm: 120, beatGrid: [0, 0.4, 1.2, 1.7], offset: 0.1)
+        let first = SongPhrase(notes: [SongNote(beat: 0.1, beats: 0.5, midi: 61)])
+        let line = SongPhrase(voiceClipID: UUID(), notes: [
+            SongNote(beat: 1.05, beats: 0.45, midi: 61, lyric: "a", userEdited: true),
+            SongNote(beat: 1.60, beats: 0.40, midi: 62)])
+        let phrases = [first, line]
+        precondition(adjustedTake(phrases, song: song, target: nil, key: nil, snapBeats: false) == phrases)
+        let moved = adjustedTake(phrases, song: song, target: line.id, key: "C major", snapBeats: true)!
+        var expected = phrases
+        expected[1].notes[0].beat = 1
+        expected[1].notes[0].beats = 0.5
+        expected[1].notes[0].midi = 60
+        precondition(moved == expected)
+        let blocked = [SongPhrase(notes: [SongNote(beat: 0, beats: 1.03)]), line]
+        precondition(adjustedTake(blocked, song: song, target: line.id, key: nil, snapBeats: true) == blocked)
+        let short = [SongPhrase(notes: [SongNote(beat: 1.45, beats: 0.15)])]
+        precondition(adjustedTake(short, song: song, target: nil, key: nil, snapBeats: true) == short)
+
+        // The 60 ms window is wall time, independent of tempo. Keep the end
+        // fixed even when the nearest half-beat is later than the onset.
+        for bpm in [30.0, 60, 90, 120, 180, 240] {
+            let fixed = SongProject(bpm: bpm)
+            for ms in [-61.0, -60, -59, 59, 60, 61] {
+                let start = 2 + ms * bpm / 60000
+                let note = SongNote(beat: start, beats: 4 - start, lyric: "test")
+                let input = [SongPhrase(notes: [note])]
+                let output = adjustedTake(input, song: fixed, target: nil, key: nil, snapBeats: true)!
+                let changed = output[0].notes[0]
+                precondition(changed.beat == (abs(ms) <= 60 ? 2 : start))
+                precondition(abs(changed.beat + changed.beats - 4) < 1e-12)
+                precondition(adjustedTake(output, song: fixed, target: nil, key: nil,
+                                          snapBeats: true) == output)
+            }
+        }
+        let trimmed = SongProject(bpm: 60, offset: -0.02)
+        let opening = [SongPhrase(notes: [SongNote(beat: 0.05, beats: 1)])]
+        precondition(adjustedTake(opening, song: trimmed, target: nil, key: nil, snapBeats: true) == opening)
+        for invalid in [Double.nan, .infinity, -.infinity, -1] {
+            let broken = [first, SongPhrase(notes: [SongNote(beat: invalid)])]
+            precondition(adjustedTake(broken, song: song, target: nil, key: nil, snapBeats: true) == nil)
+        }
+    }
+
+    static func checkOctaves() {
+        precondition(safeOctaves([]).isEmpty)
+        for pitch in [Int.min, 39, 82, Int.max] {
+            precondition(safeOctaves([SongNote(midi: pitch)]).isEmpty)
+        }
+        for low in 40...81 {
+            for high in low...81 {
+                let shifts = safeOctaves([SongNote(midi: low), SongNote(midi: high)])
+                precondition(shifts.first == 0)
+                for shift in -4...4 {
+                    let allowed = low + 12 * shift >= 40 && high + 12 * shift <= 81
+                    precondition(shifts.contains(shift) == allowed)
+                }
+            }
+        }
+        let line = SongPhrase(voiceClipID: UUID(), lyrics: "test", notes: [
+            SongNote(beat: 1, beats: 0.5, midi: 52, lyric: "a", userEdited: true),
+            SongNote(beat: 2, beats: 0.75, midi: 69, lyric: "b")])
+        let song = [SongPhrase(notes: [SongNote(midi: 40)]), line, SongPhrase(notes: [SongNote(midi: 81)])]
+        precondition(shiftedMelody(song, target: nil, octaves: 0) == song)
+        precondition(shiftedMelody(song, target: nil, octaves: 1) == nil)
+        precondition(shiftedMelody(song, target: UUID(), octaves: 1) == nil)
+        precondition(shiftedMelody(song, target: line.id, octaves: Int.max) == nil)
+        var expected = song
+        expected[1].notes[0].midi = 64
+        expected[1].notes[1].midi = 81
+        precondition(shiftedMelody(song, target: line.id, octaves: 1) == expected)
+        precondition(shiftedMelody([line], target: nil, octaves: -1)?.first?.notes.map(\.midi) == [40, 57])
+    }
+
+    static func checkBreathLines() throws {
+        var song = SongProject(bpm: 60, beatGrid: [0, 0.4, 0.75, 1.35, 2.0])
+        let first = SongNote(beat: 0, beats: 1)
+        let second = SongNote(beat: 2, beats: 1, midi: 63, userEdited: true)
+        precondition(breathGroups([first, second], song: song) == [[first], [second]])
+        precondition(breathGroups([first, SongNote(beat: 1.9)], song: song).count == 1)
+        precondition(breathGroups([first, SongNote(beat: 0.9)], song: song).isEmpty)
+        // A two-minute take exercises accumulated floating point error and
+        // repeated threshold crossings independently of the song tempo.
+        for tempo in [30.0, 60, 90, 120, 180, 240, 300] {
+            let fixed = SongProject(bpm: tempo)
+            var notes: [SongNote] = []
+            var expected: [[SongNote]] = []
+            var elapsedMS = 0
+            for i in 0..<240 {
+                let gapMS = [0, 349, 350, 351][i % 4]
+                elapsedMS += gapMS
+                let note = SongNote(beat: Double(elapsedMS) * tempo / 60000,
+                                    beats: tempo / 240, userEdited: i % 2 == 0)
+                notes.append(note)
+                if i == 0 || gapMS >= 350 { expected.append([]) }
+                expected[expected.count - 1].append(note)
+                elapsedMS += 250
+            }
+            precondition(breathGroups(notes, song: fixed) == expected)
+            notes[239].beats = .nan
+            precondition(breathGroups(notes, song: fixed).isEmpty)
+        }
+        let tail = SongPhrase(voiceClipID: UUID(), lyrics: "stay", notes: [second])
+        song.phrases = [SongPhrase(notes: [first]), tail]
+        song.hummedLines = true
+        let split = fittedHum(song, lines: ["sun rise"], syllables: [["sun", "rise"]], target: 0)!
+        precondition(split[1] == tail && split[0].notes.count == 2)
+        precondition(split[0].notes[1].beat == 0.5 && split[0].notes[1].beats == 0.5)
+        precondition(fittedHum(song, lines: ["sun"], syllables: [["sun"]], target: nil) == nil)
+        precondition(fittedHum(song, lines: ["sun"], syllables: [], target: 0) == nil)
+        precondition(fittedHum(song, lines: ["short"], syllables: [Array(repeating: "a", count: 5)], target: 0) == nil)
+        var short = song
+        short.phrases[0].notes[0].beats = 0.75
+        let thirds = fittedHum(short, lines: ["a b c"], syllables: [["a", "b", "c"]], target: 0)!
+        precondition(thirds[0].notes.allSatisfy { abs($0.beats - 0.25) < 1e-8 })
+        precondition(Set(thirds[0].notes.map(\.id)).count == 3 && thirds[1] == tail)
+        let baseline = fittedHum(song, lines: ["sun", "stay"], syllables: [["sun"], ["stay"]], target: nil)!
+        song.phrases[0].notes.append(SongNote(beat: 1, beats: 0.5))
+        let extra = fittedHum(song, lines: ["sun", "stay"], syllables: [["sun"], ["stay"]], target: nil)!
+        precondition(extra[0].notes.map(\.lyric) == ["sun", "sun"] && extra[1] == baseline[1])
+        let decoded = try JSONDecoder().decode(SongProject.self, from: JSONEncoder().encode(song))
+        precondition(decoded == song)
+    }
+
+    static func checkLineRedo() throws {
+        let middle = SongPhrase(voiceClipID: UUID(), lyrics: "middle", notes: [SongNote(beat: 1)])
+        let song = [SongPhrase(notes: [SongNote(beat: 0, userEdited: true)]), middle,
+                    SongPhrase(notes: [SongNote(beat: 3, userEdited: true)])]
+        let replacement = [SongNote(beat: 1), SongNote(beat: 2)]
+        let result = try replacingHummedLine(in: song, snapshot: song, target: middle.id, with: replacement)
+        var expected = song
+        expected[1].notes = replacement
+        precondition(result == expected)
+        func rejects(_ reason: HumLineError, _ notes: [SongNote], current: [SongPhrase]? = nil,
+                     original: [SongPhrase]? = nil, target: UUID? = nil) throws {
+            do {
+                _ = try replacingHummedLine(in: current ?? song, snapshot: original ?? song,
+                                            target: target ?? middle.id, with: notes)
+                fatalError("Expected \(reason)")
+            } catch let error as HumLineError { precondition(error == reason) }
+        }
+        try rejects(.staleSnapshot, replacement, current: result)
+        try rejects(.missingTarget, replacement, target: UUID())
+        try rejects(.ambiguousTarget, replacement, current: song + [middle], original: song + [middle])
+        try rejects(.emptyNotes, [])
+        try rejects(.invalidNotes, [SongNote(beat: .nan)])
+        try rejects(.invalidNotes, [SongNote(beat: 1, beats: 0)])
+        try rejects(.invalidNotes, [SongNote(beat: 1, midi: 82)])
+        try rejects(.invalidNotes, [song[0].notes[0]])
+        try rejects(.crossesNeighbor, [SongNote(beat: 0.9)])
+        try rejects(.crossesNeighbor, [SongNote(beat: 2.1)])
+        try rejects(.overlappingNotes, [SongNote(beat: 1), SongNote(beat: 1.5)])
+
+        var sung = song
+        sung[1].notes[0].lyric = "keep"
+        let redo = try replacingHummedLine(in: sung, snapshot: sung, target: middle.id,
+                                           with: [SongNote(beat: 1.5, midi: 66)])
+        precondition(redo[1].notes[0].lyric == "keep" && redo[1].notes[0].midi == 66)
+        try rejects(.lyricCount, replacement, current: sung, original: sung)
+    }
+
+    // Exercise the sequence of model operations behind a phrase redo and undo.
+    static func checkHumRoundTrip() throws {
+        for grid: [Double]? in [nil, [0, 0.4, 1.0, 1.45, 1.95, 2.6, 3.1]] {
+            var song = SongProject(bpm: 120, beatGrid: grid, offset: 0.2)
+            let detected = [0.0, 2.0, 4.0].map { SongNote(beat: $0, beats: 1, midi: 60) }
+            song.phrases = breathGroups(detected, song: song).map { SongPhrase(voiceClipID: UUID(), notes: $0) }
+            precondition(song.phrases.count == 3)
+            song.hummedLines = true
+            song.phrases = fittedHum(song, lines: ["one", "middle", "end"],
+                                     syllables: [["one"], ["mid", "dle"], ["end"]], target: nil)!
+            song.phrases[2].notes[0].userEdited = true
+            song.lastNoteSources = ["clip", "clip", "clip", "clip"]
+            let fingerprint = songRenderFingerprint(song)
+            let target = song.phrases[1].id
+            let notes = [SongNote(beat: 2.04, beats: 0.46, midi: 61),
+                         SongNote(beat: 2.5, beats: 0.5, midi: 64)]
+            let redo = try replacingHummedLine(in: song.phrases, snapshot: song.phrases,
+                                               target: target, with: notes)
+            let shifted = shiftedMelody(redo, target: target, octaves: 1)!
+            var accepted = song
+            accepted.phrases = adjustedTake(shifted, song: song, target: target, key: "C major", snapBeats: true)!
+            accepted.lastNoteSources = nil
+            precondition(accepted.scoreWarning == nil)
+            precondition(accepted.phrases[0] == song.phrases[0] && accepted.phrases[2] == song.phrases[2])
+            let line = accepted.phrases[1]
+            precondition(line.voiceClipID == song.phrases[1].voiceClipID && line.id == target)
+            precondition(line.notes.map(\.lyric) == ["mid", "dle"])
+            precondition(line.notes.map(\.midi) == [72, 76] && line.notes[0].beat == 2)
+            let undo = MelodyUndo(before: song, accepted: accepted)
+            let restored = undo.restoration(for: accepted)!
+            let saved = try JSONEncoder().encode(restored)
+            let reopened = try JSONDecoder().decode(SongProject.self, from: saved)
+            precondition(reopened == song && songRenderFingerprint(reopened) == fingerprint)
+        }
+    }
+
+    static func checkHumGuide() {
+        precondition(HumGuide(song: SongProject(), target: nil).step(at: 0) == .free)
+        let left = SongPhrase(notes: [SongNote(beat: 0, beats: 1)])
+        let middle = SongPhrase(notes: [SongNote(beat: 2, beats: 1, lyric: "la"),
+                                        SongNote(beat: 4, beats: 1)])
+        let right = SongPhrase(notes: [SongNote(beat: 6, beats: 1)])
+        var song = SongProject(bpm: 120, offset: 1.3, backingStart: 12, backingEnd: 42,
+                               phrases: [left, middle, right])
+        let guide = HumGuide(song: song, target: middle.id)
+        precondition(guide.cues.count == 2 && guide.cues[0].phrase == 2)
+        precondition(guide.cues[0].syllable == "la" && guide.cues[1].syllable == "Hum")
+        precondition(abs(guide.cues[0].start - 2.3) < 1e-8)
+        precondition(guide.step(at: -2.2) == .wait(0) && guide.step(at: 2.29) == .wait(0))
+        precondition(guide.step(at: 2.3) == .hum(0) && guide.step(at: 2.8) == .wait(1))
+        precondition(guide.step(at: 3.3) == .hum(1) && guide.step(at: 3.8) == .finished)
+        precondition(guide.retry(notes: left.notes, song: song).contains("Wait"))
+        precondition(guide.retry(notes: right.notes, song: song).contains("earlier"))
+        precondition(HumGuide(song: song, target: nil).cues.count == 4)
+        song.bpm = 90
+        song.offset = 0.25
+        song.beatGrid = [0, 0.5, 1.1, 1.8, 2.4]
+        precondition(HumGuide.countInBPM(song) == 120)
+        let tracked = HumGuide(song: song, target: middle.id)
+        precondition(tracked.step(at: 1.70) == .hum(0))
+        precondition(abs(tracked.cues[1].end - 3.25) < 1e-8)
+        song.phrases = []
+        precondition(HumGuide(song: song, target: nil).step(at: 0) == .free)
+    }
+
+    static func checkHumDraft() throws {
+        let guide = (0..<9).map { SongNote(beat: Double($0), beats: 1, midi: 60, lyric: "la") }
+        let phrase = SongPhrase(notes: guide)
+        let song = SongProject(bpm: 120, phrases: [phrase])
+        var take = HumDraft(song: song, target: phrase.id, request: UUID(), tuning: nil, notes: guide)
+        for i in (0..<5).reversed() { take.split(i) }
+        precondition(take.notes.count == 14 && take.issue?.contains("Remove 5") == true)
+        for i in (0..<5).reversed() { take.notes.remove(at: i * 2 + 1) }
+        precondition(take.issue == nil && take.notes.count == 9)
+        let pcm = take.previewSamples()
+        precondition(pcm.count == 72000 && pcm[4000..<8000].allSatisfy { $0 == 0 })
+        precondition(pcm.contains { abs($0) > 0.1 })
+        take.notes.remove(at: 6)
+        precondition(take.issue?.contains("Add 1") == true && take.availableCues == [guide[6]])
+        take.insertCue(guide[6].id)
+        take.insertCue(guide[6].id)
+        precondition(take.issue == nil && take.notes.count == 9 && take.notes[6].beat == 6)
+        let replaced = try replacingHummedLine(in: song.phrases, snapshot: song.phrases,
+                                               target: phrase.id, with: take.notes)
+        precondition(replaced[0].notes.map(\.lyric) == guide.map(\.lyric) && song.phrases == [phrase])
+        take.notes[0].beats = 0.2
+        precondition(take.splitBeat(0) == nil)
+        take.notes = []
+        precondition(take.issue != nil && take.previewSamples().isEmpty)
+    }
+
     static func main() throws {
+        try checkHumDraft()
+        checkHumGuide()
+        try checkHumRoundTrip()
+        checkMelodyUndo()
+        checkSnap()
+        checkOctaves()
+        try checkBreathLines()
+        try checkLineRedo()
         let drifting = SongProject(bpm: 120, beatGrid: [0, 0.45, 1.05])
         precondition(abs(drifting.seconds(at: 1.5) - 0.75) < 1e-9)
         precondition(abs(drifting.beat(at: 0.75) - 1.5) < 1e-9)

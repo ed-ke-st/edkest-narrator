@@ -967,6 +967,18 @@ struct SingingEditorView: View {
                                     .help("Take note pitches and timing from a recording of the tune.")
                             }
                             .buttonStyle(Outlined(height: 30))
+                            if store.canUndoMelody {
+                                HStack(spacing: 8) {
+                                    Button("Undo melody") { store.undoMelody() }
+                                        .buttonStyle(Outlined(height: 30))
+                                        .disabled(store.singingBusy || store.exporting)
+                                        .help("Restore the melody from before the last accepted hum or guide. Available until you make further edits.")
+                                        .accessibilityHint("Restores the melody from before the last accepted hum or guide. Available until you make further edits.")
+                                    Text("Restores the melody from before your last accepted hum or guide, until you make further edits.")
+                                        .font(.caption).foregroundStyle(Color.soft)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             if backingURL != nil { InstrumentalEditor(song: songBinding) }
                         }
                         .padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
