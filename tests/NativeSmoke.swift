@@ -383,6 +383,15 @@ struct NativeSmoke {
         precondition(narrationCommandsEnabled(ready: true, mode: .narration))
         precondition(!narrationCommandsEnabled(ready: false, mode: .narration))
         precondition(!narrationCommandsEnabled(ready: true, mode: .singing))
+        precondition(!narrationCommandsEnabled(ready: false, mode: .singing))
+        // Sending before setup fails at once: with no root there is no worker to launch.
+        MainActor.assumeIsolated {
+            let engine = Engine()
+            var events: [EngineEvent] = []
+            engine.send("plan", [:]) { events.append($0) }
+            precondition(events.count == 1 && events[0].name == "error")
+            precondition(events[0].message.contains("Finish setting up the voice engine, then try again."))
+        }
         precondition(projectDeletionAllowed(book.id, jobProjectID: nil, exporting: false))
         precondition(projectDeletionAllowed(book.id, jobProjectID: UUID(), exporting: false))
         precondition(!projectDeletionAllowed(book.id, jobProjectID: book.id, exporting: false))
