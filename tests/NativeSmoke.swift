@@ -601,6 +601,23 @@ struct NativeSmoke {
         cancellationChapter.assignments = [started, untouched]
         cancellationChapter.finishTake(started.retakeID!)
         precondition(cancellationChapter.assignments?[0].take == 1 && cancellationChapter.assignments?[0].retakeID == nil)
+        // A pause edit changes the line's text. Its voice follows, but the old audio's take
+        // and pick don't, and a late Stop must not bring them back. Other lines keep theirs.
+        var spoken1 = started, spoken2 = untouched
+        spoken1.pin = "before.wav"
+        spoken2.take = 2
+        spoken2.count = 3
+        spoken2.pin = "other.wav"
+        let marked = "Be [[pause:0.5]] fore."
+        var pausedChapter = Chapter(text: marked + " Other.", assignments: [spoken1, spoken2])
+        pausedChapter.applyAssignments([
+            ["ruleIndex": 0, "text": marked, "occurrence": 0],
+            ["ruleIndex": 1, "text": "Other.", "occurrence": 0],
+        ])
+        let rebasedRules = [VoiceAssignment(text: marked, occurrence: 0, voiceID: anna), spoken2]
+        precondition(pausedChapter.assignments == rebasedRules)
+        pausedChapter.undoTake(from: spoken1, to: prior)
+        precondition(pausedChapter.assignments == rebasedRules)
         var oldProject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Project())) as! [String: Any]
         for key in ["readings", "lastReading", "pins", "customDelivery"] { oldProject[key] = nil }
         let opened = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: oldProject))
