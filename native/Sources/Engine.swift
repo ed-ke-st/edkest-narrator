@@ -8,6 +8,102 @@ struct EngineEvent {
     var message: String { data["message"] as? String ?? "Something went wrong in the voice engine." }
 }
 
+/// One selected stretch of text, tied to the exact source it was selected in.
+/// Offsets are UTF-16 code units, so repeated words stay distinct.
+struct TextOccurrence: Codable {
+    private let source: String
+    private let selection: NSRange
+    private let original: String
+    private let scalarStart: Int
+
+    /// Fails unless `range` is a non-blank run of whole characters inside `source`.
+    init?(source: String, range: NSRange) {
+        let length = source.utf16.count
+        // Compare by subtraction: location + length could overflow.
+        guard range.location >= 0, range.length > 0,
+              range.location <= length, range.length <= length - range.location else { return nil }
+        let end = range.location + range.length
+
+        var offset = 0
+        var prefixScalars = 0
+        var startsOnCharacter = false
+        var endsOnCharacter = false
+        var selected = ""
+        for character in source {
+            if offset == range.location { startsOnCharacter = true }
+            if offset >= range.location { selected.append(character) }
+            else { prefixScalars += character.unicodeScalars.count }
+            offset += character.utf16.count
+            if offset >= end {
+                endsOnCharacter = offset == end
+                break
+            }
+        }
+        guard startsOnCharacter, endsOnCharacter,
+              !selected.unicodeScalars.allSatisfy({ $0.properties.isWhitespace }) else { return nil }
+
+        self.source = source
+        selection = range
+        original = selected
+        scalarStart = prefixScalars
+    }
+
+    private enum CodingKeys: String, CodingKey { case source, location, length, spelling, scalarStart }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(source, forKey: .source)
+        try fields.encode(selection.location, forKey: .location)
+        try fields.encode(selection.length, forKey: .length)
+        try fields.encode(original, forKey: .spelling)
+        try fields.encode(scalarStart, forKey: .scalarStart)
+    }
+
+    /// Recheck stored offsets against the exact saved spelling before use.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let text = try fields.decode(String.self, forKey: .source)
+        let location = try fields.decode(Int.self, forKey: .location)
+        let length = try fields.decode(Int.self, forKey: .length)
+        let spelling = try fields.decode(String.self, forKey: .spelling)
+        let start = try fields.decode(Int.self, forKey: .scalarStart)
+        guard let occurrence = Self(source: text, range: NSRange(location: location, length: length)),
+              occurrence.scalarStart == start,
+              occurrence.original.utf16.elementsEqual(spelling.utf16) else {
+            throw DecodingError.dataCorruptedError(forKey: .spelling, in: fields,
+                                                   debugDescription: "Invalid saved text selection.")
+        }
+        self = occurrence
+    }
+
+    /// The selected range, or nil if `text` differs from the source in any code unit.
+    func range(in text: String) -> NSRange? {
+        // String's == treats differently normalized text as equal, so compare code units.
+        text.utf16.elementsEqual(source.utf16) ? selection : nil
+    }
+
+    /// Python indexes the original text by Unicode scalar, before cleaning or splitting.
+    func scalarRange(in text: String) -> Range<Int>? {
+        guard range(in: text) != nil else { return nil }
+        return scalarStart..<(scalarStart + original.unicodeScalars.count)
+    }
+
+    /// Return a preview and its local UTF-16 highlight without searching for repeated words.
+    func context(in text: String, radius: Int) -> (text: String, highlight: NSRange)? {
+        guard radius >= 0, let selection = range(in: text),
+              let bounds = Range(selection, in: text) else { return nil }
+        let prefix = text[..<bounds.lowerBound].suffix(radius)
+        let suffix = text[bounds.upperBound...].prefix(radius)
+        return (String(prefix) + original + suffix,
+                NSRange(location: prefix.utf16.count, length: selection.length))
+    }
+
+    /// The selection as originally spelled, or nil if `text` has changed.
+    func spelling(in text: String) -> String? {
+        range(in: text) == nil ? nil : original
+    }
+}
+
 /// Runs native_worker.py and exchanges JSON lines with it.
 @MainActor
 final class Engine {
