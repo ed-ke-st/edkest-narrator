@@ -87,6 +87,8 @@ Listen through for mispronunciations and missed or repeated words. Only reproduc
 
 Open **Singing** in either app. Import a backing track, choose a singer and enter one line of lyrics per phrase. Choose **Create melody** to draft a tune from the track’s harmony, then use **Preview tune** to hear the notes over the backing. You can also import a solo vocal guide or, in Narrator, hum along to the backing with headphones.
 
+In Narrator, open **Timing tools → Melody from a sung guide…** and choose a solo vocal up to three minutes long. Use only songs you have permission to use. Keep the lead-in silence so the vocal lines up with the backing. Narrator can’t separate vocals from a full mix. Choose **Cancel** to keep your notes or **Replace melody** to replace all phrases with the detected notes.
+
 Use **Record a voice** to collect syllables in Karaoke mode or import a phone recording. **Render mix** produces the vocal and backing mix. Use only recordings and voices you have permission to use. The [singing guide](docs/singing.md) covers timing, editing, phone import and score files.
 
 ## Command line
