@@ -39,6 +39,42 @@ class GuideBenchmarkTests(unittest.TestCase):
             self.assertEqual(scored[key], 1)
         self.assertEqual(bench.score(notes, [])["outside_reference"], len(notes))
 
+    def test_mistimed_onset(self):
+        ref = [(1., 60, .5)]
+        for onset in (1.055, .9):
+            result = bench.score([(onset, 60, .4)], ref)
+            self.assertEqual((result["matched"], result["mistimed_onset"]), (0, 1))
+            self.assertEqual((result["same_pitch_extra"], result["outside_reference"]), (0, 0))
+        # One missed event explains one note. Later fragments stay extras.
+        pieces = [(1.3, 60, .1), (1.1, 60, .1)]
+        result = bench.score(pieces, ref)
+        self.assertEqual((result["mistimed_onset"], result["same_pitch_extra"]), (1, 1))
+        self.assertEqual(result, bench.score(pieces[::-1], ref))
+        # A note that ends before the event, or has another pitch, did not find it.
+        self.assertEqual(bench.score([(.5, 60, .5)], ref)["outside_reference"], 1)
+        self.assertEqual(bench.score([(1.1, 72, .4)], ref)["octave_extra"], 1)
+
+    def test_extras_between_adjacent_events(self):
+        ref = [(1., 60, .5), (1.5, 62, .5)]
+        for midi, key in ((60, "same_pitch_extra"), (62, "same_pitch_extra"),
+                          (74, "octave_extra"), (65, "other_pitch_extra")):
+            with self.subTest(midi=midi):
+                self.assertEqual(bench.score(ref + [(1.47, midi, .1)], ref)[key], 1)
+
+    def test_false_positive_length(self):
+        ref = [(1., 60, .5)]
+        short, long = (bench.score(ref + [(3., 60, length)], ref) for length in (.1, 60.))
+        self.assertEqual(short["false_positives"], long["false_positives"])
+        self.assertAlmostEqual(short["false_positive_seconds"], .1)
+        self.assertAlmostEqual(long["false_positive_seconds"], 60)
+        self.assertEqual(bench.score(ref, ref)["false_positive_seconds"], 0)
+        rows = [dict(tracker="a", expected=1, **row) for row in (short, long)]
+        self.assertAlmostEqual(bench.totals(rows)["a"]["false_positive_seconds"], 60.1)
+
+    def test_empty_audio(self):
+        for prepare in (bench.gate_quiet_frames, bench.attenuate_stationary):
+            self.assertEqual(len(prepare(np.zeros(0, dtype=np.float32))), 0)
+
     def test_all_stress_events_accounted_for(self):
         def silent_detector(path):
             return []

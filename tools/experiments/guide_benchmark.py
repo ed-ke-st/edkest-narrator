@@ -81,6 +81,7 @@ def score(notes, truth):
     # Isolated references have disjoint onset windows. Count duplicate
     # predictions as extras, keeping the best end match regardless of order.
     remaining = list(notes)
+    missed = []
     end_errors = []
     for start, pitch, length in truth:
         candidates = [(abs(onset + duration - (start + length)), onset, i)
@@ -90,23 +91,37 @@ def score(notes, truth):
             error, _, index = min(candidates)
             end_errors.append(error)
             remaining.pop(index)
+        else:
+            missed.append((start, pitch, length))
     hits = len(end_errors)
     accurate = sum(bool(error <= .050000001) for error in end_errors)
-    # Attribute extras by onset only. A late fragment can start within
-    # a reference even though its pitch is correct.
-    errors = dict(outside_reference=0, same_pitch_extra=0, octave_extra=0, other_pitch_extra=0)
+    # A leftover that overlaps a missed event at its pitch found the note at
+    # the wrong time. Count one per event, closest onset first.
+    errors = dict(outside_reference=0, mistimed_onset=0, same_pitch_extra=0, octave_extra=0, other_pitch_extra=0)
+    extra_seconds = float(sum(duration for _, _, duration in remaining))
+    for start, pitch, length in missed:
+        candidates = [(abs(start - onset), onset, duration, i)
+                      for i, (onset, midi, duration) in enumerate(remaining)
+                      if midi == pitch and onset < start + length and onset + duration > start]
+        if candidates:
+            remaining.pop(min(candidates)[-1])
+            errors["mistimed_onset"] += 1
+    # Attribute the rest by onset only. A late fragment can start within a
+    # reference even though its pitch is correct. Where the end of one event
+    # meets the onset window of the next, use the closest pitch relation.
     for onset, midi, _ in remaining:
-        pitch = next((p for start, p, length in truth
-                      if start - .050000001 <= onset < start + length), None)
-        if pitch is None:
+        pitches = [p for start, p, length in truth
+                   if start - .050000001 <= onset < start + length]
+        if not pitches:
             errors["outside_reference"] += 1
-        elif midi == pitch:
+        elif midi in pitches:
             errors["same_pitch_extra"] += 1
-        elif (midi - pitch) % 12 == 0:
+        elif any((midi - pitch) % 12 == 0 for pitch in pitches):
             errors["octave_extra"] += 1
         else:
             errors["other_pitch_extra"] += 1
     return dict(**errors, found=len(notes), matched=hits, false_positives=len(notes) - hits,
+                false_positive_seconds=extra_seconds,
                 onset_f1=2 * hits / (len(notes) + len(truth)) if truth else None,
                 matched_both_edges=accurate,
                 mean_end_error_ms=float(np.mean(end_errors) * 1000) if hits else None)
@@ -171,6 +186,8 @@ def filtered(path):
 
 def gate_quiet_frames(audio):
     """Benchmark only. Suppress low-level residuals relative to typical loud frames."""
+    if not len(audio):
+        return audio.copy()
     hop = RATE // 100
     padded = np.pad(audio, (0, -len(audio) % hop))
     rms = np.sqrt(np.mean(padded.reshape(-1, hop) ** 2, axis=1))
@@ -214,7 +231,7 @@ def totals(rows):
         trials = [row for row in rows if row["tracker"] == name]
         counts = {key: sum(row[key] for row in trials)
                   for key in ("expected", "found", "matched", "matched_both_edges", "false_positives",
-                              "outside_reference", "same_pitch_extra", "octave_extra", "other_pitch_extra")}
+                              "false_positive_seconds", "outside_reference", "mistimed_onset", "same_pitch_extra", "octave_extra", "other_pitch_extra")}
         denominator = counts["expected"] + counts["found"]
         for key in ("matched", "matched_both_edges"):
             counts[key + "_f1"] = 2 * counts[key] / denominator if denominator else None
