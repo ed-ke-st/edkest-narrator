@@ -75,6 +75,8 @@ In Narrator, open **Marker guide** for examples and a copyable prompt. Insert `[
 
 To use several voices, add a sample and transcript for each speaker. Set the project’s **Default voice**, then open **Passages** in Narrator or **Passage voices** in Studio. Choose a voice for each line that needs a different speaker. Choose **Default** to follow the project voice again.
 
+Choose **Preview word** on a generated passage. Select the text, then set the start and end by ear. Compare the original with a quieter or longer version. The preview is temporary and leaves the saved take intact.
+
 Repeated lines can have different speakers. Separate repeated paragraphs with blank lines so Narrator can keep each copy in its own passage. After an edit, check the resulting voice choices. Narrator flags passages where more than one speaker could match.
 
 Older projects may have a single reading for several short paragraphs. Narrator keeps that grouping when splitting it would lose a voice assignment. If a combined reading splits into separate passages, you may need to generate them again.

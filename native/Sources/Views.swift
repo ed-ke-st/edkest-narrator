@@ -466,7 +466,7 @@ struct EditorView: View {
             if let storage = note.object as? NSTextStorage, editorView?.textStorage === storage { edits.record(storage) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
-            guard let view = note.object as? NSTextView, view.string == store.current.chapter.text else { return }
+            guard let view = note.object as? NSTextView, view.isEditable, !view.isFieldEditor, view.string == store.current.chapter.text else { return }
             editorView = view
             let selection = view.selectedRange()
             let source = view.string as NSString
@@ -614,6 +614,7 @@ struct PassageList: View {
 }
 
 struct PassageRow: View {
+    @State private var previewWords = false
     let passage: Passage
     @EnvironmentObject var store: Store
     @EnvironmentObject var player: Player
@@ -697,6 +698,16 @@ struct PassageRow: View {
                 if passage.file == nil {
                     Button("Generate") { store.generate(passage: passage) }
                 } else {
+                    Button("Preview word…") {
+                        player.stop()
+                        previewWords = true
+                    }
+                    .sheet(isPresented: $previewWords) {
+                        if let file = passage.file {
+                            WordPreview(text: passage.text, url: URL(fileURLWithPath: file))
+                                .id([project.id.uuidString, key, file] + [String(describing: Array(passage.text.utf16))])
+                        }
+                    }
                     Button("New take") { store.retake(passage) }.help("Read this passage with the current settings. Earlier takes are kept.")
                     Menu {
                         Button("Export WAV…") { store.exportFile(.chapter, type: "wav", passage: passage) }
