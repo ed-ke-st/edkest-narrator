@@ -89,6 +89,8 @@ Open **Singing** in either app. Import a backing track, choose a singer and ente
 
 Use **Record a voice** to collect syllables in Karaoke mode or import a phone recording. **Render mix** produces the vocal and backing mix. Use only recordings and voices you have permission to use. The [singing guide](docs/singing.md) covers timing, editing, phone import and score files.
 
+In Narrator, open **Timing tools → Melody from a sung guide…** and choose a solo vocal up to three minutes long. Use only songs you have permission to use. Keep the lead-in silence so the vocal lines up with the backing. Narrator can’t separate vocals from a full mix. Choose **Cancel** to keep your notes or **Replace melody** to replace all phrases with the detected notes.
+
 ## Command line
 
 After either app completes setup, use the shared runtime from the source folder. Replace the three paths with your files.

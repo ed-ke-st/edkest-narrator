@@ -1757,7 +1757,7 @@ final class Store: ObservableObject {
         } else {
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.audio]
-            panel.message = "Choose an isolated guide vocal aligned with the backing track."
+            panel.message = "Use only songs you have permission to use. Choose a solo vocal aligned with the backing track (up to 3 minutes). Narrator can’t isolate vocals from a mix."
             guard panel.runModal() == .OK, let chosen = panel.url else { return }
             url = chosen
         }
